@@ -1,0 +1,13 @@
+<div class="backline"><a class="btn secondary" href="/controllers/{{index .Controller "id"}}">← К контроллеру</a></div>
+<section class="panel">
+  <h2>Загрузка конфигурации для {{index .Controller "name"}}</h2>
+  <form method="post" action="/controllers/{{index .Controller "id"}}/configurations" enctype="multipart/form-data">
+    <div class="form-grid">
+      <div class="form-row"><label>Метка версии</label><input name="version_label" placeholder="cfg-2026-06-07" required></div>
+      <div class="form-row"><label>Файл</label><input type="file" name="file" required></div>
+    </div>
+    <div class="form-row"><label><input type="checkbox" name="is_current"> Сделать текущей</label></div>
+    <div class="form-row"><label>Комментарий</label><textarea name="comment" rows="4"></textarea></div>
+    <div class="footer-actions"><button type="submit">Загрузить</button><a class="btn secondary" href="/controllers/{{index .Controller "id"}}">Отмена</a></div>
+  </form>
+</section>

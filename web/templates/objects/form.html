@@ -1,0 +1,28 @@
+<div class="backline"><a class="btn secondary" href="{{if index .Object "id"}}/objects/{{index .Object "id"}}{{else}}/objects{{end}}">← Назад</a></div>
+<section class="panel form-panel">
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+<form method="post" action="{{.Action}}" data-object-form>
+  <div class="form-grid">
+    <div class="form-row"><label>Наименование</label><input name="name" value="{{index .Object "name"}}" required></div>
+    <div class="form-row">
+      <label>Тип объекта</label>
+      <select name="type" required data-object-type>
+        {{range .ObjectTypes}}<option value="{{.Value}}" data-parent-type="{{.ParentType}}" {{if eq (index $.Object "type") .Value}}selected{{end}}>{{.Title}}</option>{{end}}
+      </select>
+      <p class="form-help">Иерархия фиксирована: организация → участок → стенд → шкаф. ПЛК можно привязать только к шкафу.</p>
+    </div>
+    <div class="form-row"><label>Расположение</label><input name="location" value="{{index .Object "location"}}"></div>
+    <div class="form-row"><label>Статус</label><select name="status"><option value="active" {{if eq (index .Object "status") "active"}}selected{{end}}>active</option><option value="limited" {{if eq (index .Object "status") "limited"}}selected{{end}}>limited</option><option value="archived" {{if eq (index .Object "status") "archived"}}selected{{end}}>archived</option></select></div>
+    <div class="form-row full-width" data-parent-row>
+      <label>Родительский объект</label>
+      <select name="parent_id" data-object-parent>
+        <option value="" data-type="">Без родителя</option>
+        {{range .Parents}}<option value="{{index . "id"}}" data-type="{{index . "type"}}" {{if eq (index $.Object "parent_id") (index . "id")}}selected{{end}}>{{index . "object_path"}} · {{index . "type_title"}}</option>{{end}}
+      </select>
+      <p class="form-help" data-parent-help>Для выбранного типа будет доступен только допустимый родитель.</p>
+    </div>
+  </div>
+  <div class="form-row"><label>Описание</label><textarea name="description" rows="5">{{index .Object "description"}}</textarea></div>
+  <div class="footer-actions"><button type="submit">Сохранить</button><a class="btn secondary" href="/objects">Отмена</a></div>
+</form>
+</section>

@@ -1,0 +1,30 @@
+<div class="backline"><a class="btn secondary" href="/objects">← К списку объектов</a></div>
+<section class="split">
+  <div class="panel">
+    <div class="section-title"><h2>{{index .Object "name"}}</h2>{{if .CanWrite}}<a class="btn secondary" href="/objects/{{index .Object "id"}}/edit">Редактировать</a>{{end}}</div>
+    <div class="kv">
+      <div>Тип</div><div><span class="type-pill">{{index .Object "type_title"}}</span></div>
+      <div>Полный путь</div><div>{{index .Object "object_path"}}</div>
+      <div>Расположение</div><div>{{index .Object "location"}}</div>
+      <div>Родитель</div><div>{{if index .Object "parent_id_text"}}<a class="table-link" href="/objects/{{index .Object "parent_id_text"}}">{{index .Object "parent_name"}}</a>{{else}}—{{end}}</div>
+      <div>Дочерние объекты</div><div>{{index .Object "children_count"}}</div>
+      <div>ПЛК в ветке</div><div>{{index .Object "controllers_count"}}</div>
+      <div>Статус</div><div><span class="badge info">{{index .Object "status"}}</span></div>
+      <div>Описание</div><div>{{index .Object "description"}}</div>
+    </div>
+  </div>
+  <div class="panel"><h2>Правило иерархии</h2><p class="small">Организация содержит участки, участок содержит стенды, стенд содержит шкафы. ПЛК привязываются только к шкафам, а на родительских объектах отображаются все ПЛК из подчинённых шкафов.</p></div>
+</section>
+<section class="panel" style="margin-top:16px">
+  <div class="section-title"><h2>Подчинённые объекты</h2>{{if .CanWrite}}<a class="btn secondary" href="/objects/new">Добавить объект</a>{{end}}</div>
+  <div class="table-wrap"><table class="data-table"><tr><th>Наименование</th><th>Тип</th><th>Расположение</th><th>ПЛК в ветке</th><th>Статус</th></tr>
+  {{range .Children}}<tr data-href="/objects/{{index . "id"}}"><td><a class="table-link" href="/objects/{{index . "id"}}">{{index . "name"}}</a></td><td><span class="type-pill">{{index . "type_title"}}</span></td><td>{{index . "location"}}</td><td>{{index . "controllers_count"}}</td><td>{{index . "status"}}</td></tr>{{else}}<tr><td colspan="5" class="empty">Подчинённых объектов нет</td></tr>{{end}}
+  </table></div>
+</section>
+<section class="panel" style="margin-top:16px">
+  <div class="section-title"><h2>ПЛК в ветке объекта</h2>{{if and .CanWrite .CanAttachController}}<a class="btn" href="/controllers/new">Добавить ПЛК</a>{{end}}</div>
+  <p class="table-hint">Для организации, участка и стенда здесь показаны ПЛК из всех подчинённых шкафов. Для шкафа — только ПЛК, установленные в этом шкафу.</p>
+  <div class="table-wrap"><table class="data-table"><tr><th>Имя</th><th>Шкаф</th><th>IP</th><th>Модель</th><th>Статус</th></tr>
+  {{range .Controllers}}<tr data-href="/controllers/{{index . "id"}}"><td><a class="table-link" href="/controllers/{{index . "id"}}">{{index . "name"}}</a></td><td><a class="table-link" href="/objects/{{index . "cabinet_id"}}">{{index . "object_path"}}</a></td><td>{{index . "ip_address"}}</td><td>{{index . "model"}}</td><td>{{index . "status"}}</td></tr>{{else}}<tr><td colspan="5" class="empty">ПЛК в этой ветке нет</td></tr>{{end}}
+  </table></div>
+</section>

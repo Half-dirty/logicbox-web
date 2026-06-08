@@ -1,0 +1,6 @@
+<div class="toolbar spread"><p class="table-hint">Нажмите на строку пользователя, чтобы открыть редактирование.</p><a class="btn" href="/admin/users/new">Добавить пользователя</a></div>
+<section class="panel">
+  <div class="table-wrap"><table class="data-table"><tr><th>ФИО</th><th>Логин</th><th>E-mail</th><th>Роль</th><th>Статус</th><th>Создан</th><th>Последний вход</th><th></th></tr>
+  {{range .Rows}}<tr data-href="/admin/users/{{index . "id"}}/edit"><td><a class="table-link" href="/admin/users/{{index . "id"}}/edit">{{index . "full_name"}}</a></td><td>{{index . "login"}}</td><td>{{index . "email"}}</td><td>{{index . "role_title"}}</td><td><span class="badge info">{{index . "status"}}</span></td><td>{{index . "created_at"}}</td><td>{{index . "last_login_at"}}</td><td><div class="row-actions"><form class="inline-form" method="post" action="/admin/users/{{index . "id"}}/delete" data-confirm="Пользователь будет заблокирован. Продолжить?"><button class="danger-link" type="submit">Удалить</button></form></div></td></tr>{{else}}<tr><td colspan="8" class="empty">Пользователи не найдены</td></tr>{{end}}
+  </table></div>
+</section>

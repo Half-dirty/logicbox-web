@@ -1,0 +1,8 @@
+<section class="panel forbidden-card">
+  <div class="section-title"><h2>Доступ запрещён</h2></div>
+  <p>{{if .Message}}{{.Message}}{{else}}У вашей роли нет прав на выполнение этого действия или объект не входит в вашу область доступа.{{end}}</p>
+  <div class="footer-actions">
+    <a class="btn secondary" href="{{if .BackURL}}{{.BackURL}}{{else}}/dashboard{{end}}">Вернуться назад</a>
+    <a class="btn" href="/dashboard">На панель</a>
+  </div>
+</section>

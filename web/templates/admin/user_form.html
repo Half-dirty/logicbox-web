@@ -1,0 +1,12 @@
+<div class="backline"><a class="btn secondary" href="{{if .BackURL}}{{.BackURL}}{{else}}/admin/users{{end}}">← Назад к пользователям</a></div>
+<section class="panel form-panel"><form method="post" action="{{.Action}}">
+  <div class="form-grid">
+    <div class="form-row"><label>ФИО</label><input name="full_name" required value="{{index .UserForm "full_name"}}"></div>
+    <div class="form-row"><label>Логин</label><input name="login" required value="{{index .UserForm "login"}}"></div>
+    <div class="form-row"><label>E-mail</label><input name="email" type="email" required value="{{index .UserForm "email"}}"></div>
+    <div class="form-row"><label>{{if .IsEdit}}Новый пароль{{else}}Пароль{{end}}</label><input name="password" type="password" {{if not .IsEdit}}required{{end}}><p class="form-help">{{if .IsEdit}}Оставьте пустым, если пароль менять не нужно.{{else}}Пароль нужен для первого входа пользователя.{{end}}</p></div>
+    <div class="form-row"><label>Роль</label><select name="role_id">{{range .Roles}}<option value="{{index . "id"}}" {{if eq (index $.UserForm "role_id") (index . "id")}}selected{{end}}>{{index . "title"}}</option>{{end}}</select></div>
+    <div class="form-row"><label>Статус</label><select name="status"><option value="active" {{if eq (index .UserForm "status") "active"}}selected{{end}}>active</option><option value="blocked" {{if eq (index .UserForm "status") "blocked"}}selected{{end}}>blocked</option></select></div>
+  </div>
+  <div class="footer-actions"><button type="submit">Сохранить</button><a class="btn secondary" href="/admin/users">Отмена</a></div>
+</form></section>

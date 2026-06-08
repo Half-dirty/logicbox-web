@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Вход | LogicBox Web</title>
+  <link rel="icon" href="/static/img/favicon.ico" sizes="any">
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/img/favicon.png" type="image/png">
+  <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="login-page">
+<form class="login-card" method="post" action="/login">
+  <h1>LogicBox Web</h1>
+  <p class="small">Веб-приложение для учета конфигураций, диагностики, файлов и синхронизаций ПЛК LogicBox.</p>
+  {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+  <div class="form-row">
+    <label>Логин или e-mail</label>
+    <input type="text" name="login" value="engineer@example.local" required>
+  </div>
+  <div class="form-row">
+    <label>Пароль</label>
+    <input type="password" name="password" value="engineer123" required>
+  </div>
+  <button type="submit">Войти</button>
+  <p class="small">Тестовые учетные записи: admin/admin123, engineer/engineer123, lead/lead123, observer/observer123.</p>
+</form>
+</body>
+</html>

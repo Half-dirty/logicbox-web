@@ -1,0 +1,23 @@
+<div class="toolbar spread">
+  <form class="toolbar" method="get">
+    <input class="search" name="q" placeholder="Поиск по названию, адресу, описанию" value="{{.Query}}">
+    <select name="type">
+      <option value="">Все типы</option>
+      {{range .ObjectTypes}}<option value="{{.Value}}" {{if eq $.Type .Value}}selected{{end}}>{{.Title}}</option>{{end}}
+    </select>
+    <button type="submit">Найти</button>
+  </form>
+  {{if .CanWrite}}<a class="btn" href="/objects/new">Добавить объект</a>{{end}}
+</div>
+<section class="panel">
+<p class="table-hint">Нажмите на название или строку объекта, чтобы открыть карточку. Число ПЛК считается по всей ветке: у организации, участка и стенда учитываются шкафы ниже по иерархии.</p>
+<div class="table-wrap"><table class="data-table"><tr><th>Наименование</th><th>Тип</th><th>Расположение</th><th>Родитель</th><th>Дочерние объекты</th><th>ПЛК в ветке</th><th>Пользователи</th><th>Статус</th></tr>
+{{range .Rows}}
+<tr data-href="/objects/{{index . "id"}}">
+  <td><a class="table-link" href="/objects/{{index . "id"}}">{{index . "name"}}</a><div class="small">{{index . "object_path"}}</div></td>
+  <td><span class="type-pill">{{index . "type_title"}}</span></td><td>{{index . "location"}}</td><td>{{index . "parent_name"}}</td>
+  <td>{{index . "children_count"}}</td><td>{{index . "controllers_count"}}</td><td>{{index . "users_count"}}</td><td><span class="badge info">{{index . "status"}}</span></td>
+</tr>
+{{else}}<tr><td colspan="8" class="empty">Объекты не найдены</td></tr>{{end}}
+</table></div>
+</section>

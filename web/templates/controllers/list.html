@@ -1,0 +1,15 @@
+<div class="toolbar spread">
+  <form class="toolbar" method="get">
+    <input class="search" name="q" placeholder="Поиск по имени, IP, модели, серийному номеру" value="{{.Query}}">
+    <button type="submit">Найти</button>
+  </form>
+  {{if .CanWrite}}<a class="btn" href="/controllers/new">Добавить ПЛК</a>{{end}}
+</div>
+<section class="panel">
+<p class="table-hint">Нажмите на имя или строку контроллера, чтобы открыть подробную карточку.</p>
+<div class="table-wrap"><table class="data-table"><tr><th>Имя</th><th>Место установки</th><th>IP</th><th>Модель</th><th>Прошивка</th><th>Статус</th><th>Обновлён</th></tr>
+{{range .Rows}}
+<tr data-href="/controllers/{{index . "id"}}"><td><a class="table-link" href="/controllers/{{index . "id"}}">{{index . "name"}}</a></td><td>{{index . "object_path"}}</td><td>{{index . "ip_address"}}</td><td>{{index . "model"}}</td><td>{{index . "firmware_version"}}</td><td><span class="badge info">{{index . "status"}}</span></td><td>{{index . "updated_at"}}</td></tr>
+{{else}}<tr><td colspan="7" class="empty">Контроллеры не найдены</td></tr>{{end}}
+</table></div>
+</section>

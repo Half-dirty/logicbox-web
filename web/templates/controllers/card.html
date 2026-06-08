@@ -1,0 +1,23 @@
+<div class="backline"><a class="btn secondary" href="/controllers">← К списку контроллеров</a></div>
+<div class="tabs"><a class="active" href="/controllers/{{index .Controller "id"}}">Обзор</a><a href="/controllers/{{index .Controller "id"}}/configurations/upload">Загрузить конфигурацию</a></div>
+<section class="split">
+  <div class="panel">
+    <div class="section-title"><h2>{{index .Controller "name"}}</h2>{{if .CanWrite}}<a class="btn secondary" href="/controllers/{{index .Controller "id"}}/edit">Редактировать</a>{{end}}</div>
+    <div class="kv">
+      <div>Место установки</div><div><a class="table-link" href="/objects/{{index .Controller "object_id"}}">{{index .Controller "object_path"}}</a></div>
+      <div>IP</div><div>{{index .Controller "ip_address"}}</div>
+      <div>MAC</div><div>{{index .Controller "mac_address"}}</div>
+      <div>Модель</div><div>{{index .Controller "model"}}</div>
+      <div>Серийный номер</div><div>{{index .Controller "serial_number"}}</div>
+      <div>Прошивка</div><div>{{index .Controller "firmware_version"}}</div>
+      <div>Статус</div><div><span class="badge info">{{index .Controller "status"}}</span></div>
+      <div>Описание</div><div>{{index .Controller "description"}}</div>
+    </div>
+  </div>
+  <div class="panel"><h2>Действия</h2><div class="tag-list"><a class="tag" href="/controllers/{{index .Controller "id"}}/configurations/upload">Загрузить конфигурацию</a><a class="tag" href="/diagnostics?q={{index .Controller "name"}}">Открыть диагностику</a><a class="tag" href="/attachments">Файлы</a></div></div>
+</section>
+<section class="split" style="margin-top:16px">
+  <div class="panel"><h2>Конфигурации</h2><div class="table-wrap"><table class="data-table"><tr><th>Версия</th><th>Дата</th><th>Текущая</th><th>Подтверждена</th></tr>{{range .Configs}}<tr data-href="/configurations/{{index . "id"}}"><td><a class="table-link" href="/configurations/{{index . "id"}}">{{index . "version_label"}}</a></td><td>{{index . "captured_at"}}</td><td>{{index . "is_current"}}</td><td>{{index . "is_verified"}}</td></tr>{{else}}<tr><td colspan="4" class="empty">Конфигураций нет</td></tr>{{end}}</table></div></div>
+  <div class="panel"><h2>Последняя диагностика</h2><div class="table-wrap"><table class="data-table"><tr><th>Дата</th><th>Уровень</th><th>Сообщение</th></tr>{{range .Diagnostics}}<tr><td>{{index . "happened_at"}}</td><td>{{index . "level"}}</td><td>{{index . "message"}}</td></tr>{{else}}<tr><td colspan="3" class="empty">Записей нет</td></tr>{{end}}</table></div></div>
+</section>
+<section class="panel" style="margin-top:16px"><h2>Файлы</h2><div class="table-wrap"><table class="data-table"><tr><th>Файл</th><th>Тип</th><th>Размер</th><th>Дата</th></tr>{{range .Files}}<tr><td><a class="table-link" href="/attachments/{{index . "id"}}/download">{{index . "file_name"}}</a></td><td>{{index . "mime_type"}}</td><td>{{index . "size_bytes"}}</td><td>{{index . "created_at"}}</td></tr>{{else}}<tr><td colspan="4" class="empty">Файлов нет</td></tr>{{end}}</table></div></section>

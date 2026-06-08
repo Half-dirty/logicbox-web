@@ -1,0 +1,24 @@
+<section class="card-grid">
+  <div class="card"><div class="kicker">Объекты</div><div class="value">{{index .Stats "objects_count"}}</div></div>
+  <div class="card"><div class="kicker">Контроллеры</div><div class="value">{{index .Stats "controllers_count"}}</div></div>
+  <div class="card"><div class="kicker">Конфигурации</div><div class="value">{{index .Stats "configs_count"}}</div></div>
+  <div class="card"><div class="kicker">Диагностика</div><div class="value">{{index .Stats "diagnostics_count"}}</div></div>
+</section>
+<section class="split">
+  <div class="panel">
+    <div class="section-title"><h2>Последние диагностические события</h2><a class="btn ghost" href="/diagnostics">Открыть журнал</a></div>
+    <table><tr><th>Время</th><th>Объект</th><th>Контроллер</th><th>Уровень</th><th>Сообщение</th></tr>
+    {{range .Diagnostics}}
+      <tr><td>{{index . "happened_at"}}</td><td>{{index . "object_name"}}</td><td>{{index . "controller_name"}}</td><td><span class="badge info">{{index . "level"}}</span></td><td>{{index . "message"}}</td></tr>
+    {{else}}<tr><td colspan="5" class="empty">Диагностических записей пока нет</td></tr>{{end}}
+    </table>
+  </div>
+  <div class="panel">
+    <div class="section-title"><h2>Синхронизация</h2><a class="btn ghost" href="/sync/sessions">Все сессии</a></div>
+    <ul class="timeline">
+      {{range .Sessions}}
+      <li><strong>{{index . "started_at"}}</strong><br><span class="small">{{index . "client_name"}} · {{index . "object_name"}} · {{index . "status"}}</span></li>
+      {{else}}<li><span class="small">Сессий пока нет</span></li>{{end}}
+    </ul>
+  </div>
+</section>

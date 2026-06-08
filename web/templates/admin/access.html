@@ -1,0 +1,29 @@
+<section class="panel form-panel" style="margin-bottom:16px">
+  <h2>Назначить доступ</h2>
+  <p class="form-help">Поле «До» задаёт срок действия доступа. Если оставить его пустым, доступ будет бессрочным.</p>
+  <form method="post" action="/admin/access" class="access-form">
+    <div class="form-row">
+      <label>Пользователь</label>
+      <select name="user_id" required><option value="">Выберите пользователя</option>{{range .Users}}<option value="{{index . "id"}}">{{index . "full_name"}}</option>{{end}}</select>
+    </div>
+    <div class="form-row">
+      <label>Объект эксплуатации</label>
+      <select name="object_id" required><option value="">Выберите объект</option>{{range .Objects}}<option value="{{index . "id"}}">{{index . "name"}}</option>{{end}}</select>
+    </div>
+    <div class="form-row">
+      <label>Уровень</label>
+      <select name="access_level"><option value="read">read</option><option value="write">write</option><option value="verify">verify</option></select>
+    </div>
+    <div class="form-row">
+      <label>До</label>
+      <input type="date" name="expires_at">
+    </div>
+    <button type="submit">Назначить</button>
+  </form>
+</section>
+<section class="panel">
+  <p class="table-hint">Таблица показывает, кому и на какие объекты выдан доступ. Пустое значение в колонке «До» означает бессрочный доступ.</p>
+  <div class="table-wrap"><table class="data-table"><tr><th>Пользователь</th><th>Объект</th><th>Уровень</th><th>Кем выдан</th><th>Когда</th><th>До</th></tr>
+  {{range .Rows}}<tr><td>{{index . "user_name"}}</td><td>{{index . "object_name"}}</td><td>{{index . "access_level"}}</td><td>{{index . "granted_by"}}</td><td>{{index . "granted_at"}}</td><td>{{if index . "expires_at"}}{{index . "expires_at"}}{{else}}Бессрочно{{end}}</td></tr>{{else}}<tr><td colspan="6" class="empty">Доступы не найдены</td></tr>{{end}}
+  </table></div>
+</section>

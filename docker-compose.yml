@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: logicbox_postgres
+    environment:
+      POSTGRES_DB: logicbox
+      POSTGRES_USER: logicbox
+      POSTGRES_PASSWORD: logicbox
+    ports:
+      - "5432:5432"
+    volumes:
+      - logicbox_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U logicbox -d logicbox"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build: .
+    container_name: logicbox_web
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APP_ENV: development
+      APP_PORT: 8080
+      DATABASE_URL: postgres://logicbox:logicbox@db:5432/logicbox?sslmode=disable
+      SESSION_SECRET: dev-change-me
+      UPLOAD_DIR: /app/uploads
+      AUTO_MIGRATE: "true"
+      AUTO_SEED: "true"
+    ports:
+      - "8080:8080"
+    volumes:
+      - logicbox_uploads:/app/uploads
+
+volumes:
+  logicbox_pgdata:
+  logicbox_uploads:

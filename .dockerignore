@@ -1,0 +1,7 @@
+.git
+.gitignore
+uploads/*
+!uploads/.gitkeep
+*.zip
+*.pdf
+.tmp

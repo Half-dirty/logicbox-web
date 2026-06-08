@@ -1,0 +1,15 @@
+<section class="panel" style="margin-bottom:16px"><h2>Регистрация локального клиента</h2>
+<form method="post" action="/admin/sync-clients">
+  <div class="form-grid">
+    <div class="form-row"><label>Шкаф</label><select name="object_id" required>{{range .Objects}}<option value="{{index . "id"}}">{{index . "name"}}</option>{{end}}</select></div>
+    <div class="form-row"><label>Ответственный</label><select name="responsible_user_id"><option value="">Не указан</option>{{range .Users}}<option value="{{index . "id"}}">{{index . "full_name"}}</option>{{end}}</select></div>
+    <div class="form-row"><label>Имя клиента</label><input name="name" placeholder="notebook-kuznetsov" required></div>
+    <div class="form-row"><label>API-токен</label><input name="api_token" value="demo-token"><p class="form-help">В реальной эксплуатации токен должен быть уникальным и храниться только в хешированном виде.</p></div>
+  </div>
+  <div class="form-row"><label>Описание</label><textarea name="description" rows="3"></textarea></div>
+  <button type="submit">Зарегистрировать</button>
+</form>
+</section>
+<section class="panel"><div class="table-wrap"><table class="data-table"><tr><th>Имя</th><th>Объект</th><th>Ответственный</th><th>Статус</th><th>Последнее использование</th><th>Описание</th></tr>
+{{range .Rows}}<tr><td>{{index . "name"}}</td><td>{{index . "object_name"}}</td><td>{{index . "responsible_user"}}</td><td>{{index . "status"}}</td><td>{{index . "last_used_at"}}</td><td>{{index . "description"}}</td></tr>{{else}}<tr><td colspan="6" class="empty">Клиентов нет</td></tr>{{end}}
+</table></div></section>

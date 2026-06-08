@@ -1,0 +1,8 @@
+<section class="panel">
+<p class="table-hint">Нажмите на версию или строку конфигурации, чтобы открыть карточку и связанные файлы.</p>
+<div class="table-wrap"><table class="data-table"><tr><th>Версия</th><th>Контроллер</th><th>Объект</th><th>Источник</th><th>Дата</th><th>Текущая</th><th>Подтверждена</th><th>Автор</th></tr>
+{{range .Rows}}
+<tr data-href="/configurations/{{index . "id"}}"><td><a class="table-link" href="/configurations/{{index . "id"}}">{{index . "version_label"}}</a></td><td>{{index . "controller_name"}}</td><td>{{index . "object_name"}}</td><td>{{index . "source"}}</td><td>{{index . "captured_at"}}</td><td>{{index . "is_current"}}</td><td>{{index . "is_verified"}}</td><td>{{index . "uploaded_by"}}</td></tr>
+{{else}}<tr><td colspan="8" class="empty">Конфигурации не найдены</td></tr>{{end}}
+</table></div>
+</section>

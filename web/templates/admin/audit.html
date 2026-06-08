@@ -1,0 +1,6 @@
+<section class="panel">
+  <p class="table-hint">Журнал отображает последние действия пользователей и системные события. На странице выводится 30 записей.</p>
+  <div class="table-wrap"><table class="data-table"><tr><th>Дата</th><th>Пользователь</th><th>Действие</th><th>Сущность</th><th>ID</th><th>Комментарий</th></tr>
+  {{range .Rows}}<tr><td>{{index . "created_at"}}</td><td>{{index . "user_name"}}</td><td>{{index . "action"}}</td><td>{{index . "entity_type"}}</td><td>{{index . "entity_id"}}</td><td>{{index . "comment"}}</td></tr>{{else}}<tr><td colspan="6" class="empty">Событий нет</td></tr>{{end}}
+  </table></div>
+</section>

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{.Title}} | LogicBox Web</title>
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/img/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="/static/img/favicon.png">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="logo">LogicBox Web</div>
+    <div class="nav-title">Основное</div>
+    <nav class="nav">
+      <a class="{{if eq .Active "dashboard"}}active{{end}}" href="/dashboard">Панель</a>
+      <a class="{{if eq .Active "objects"}}active{{end}}" href="/objects">Объекты</a>
+      <a class="{{if eq .Active "controllers"}}active{{end}}" href="/controllers">Контроллеры</a>
+      <a class="{{if eq .Active "configurations"}}active{{end}}" href="/configurations">Конфигурации</a>
+      <a class="{{if eq .Active "diagnostics"}}active{{end}}" href="/diagnostics">Диагностика</a>
+      <a class="{{if eq .Active "attachments"}}active{{end}}" href="/attachments">Файлы</a>
+      <a class="{{if eq .Active "sync"}}active{{end}}" href="/sync/sessions">Синхронизация</a>
+    </nav>
+    {{if .IsAdmin}}
+    <div class="nav-title">Администрирование</div>
+    <nav class="nav">
+      <a class="{{if eq .Active "admin_users"}}active{{end}}" href="/admin/users">Пользователи</a>
+      <a class="{{if eq .Active "admin_access"}}active{{end}}" href="/admin/access">Доступ</a>
+      <a class="{{if eq .Active "admin_sync"}}active{{end}}" href="/admin/sync-clients">Локальные клиенты</a>
+      <a class="{{if eq .Active "admin_audit"}}active{{end}}" href="/admin/audit">Аудит</a>
+    </nav>
+    {{end}}
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div class="title">
+        <h1>{{.Title}}</h1>
+        <p>Учет, хранение и синхронизация данных ПЛК LogicBox</p>
+      </div>
+      <div class="userbox">
+        {{if .User}}
+          <div>{{.User.FullName}}</div>
+          <div>{{.User.RoleTitle}} · <a href="/logout">Выйти</a></div>
+        {{end}}
+      </div>
+    </header>
+    {{embed}}
+    {{if .Pagination}}
+    <nav class="pagination" aria-label="Пагинация">
+      <div class="pagination-info">
+        {{if gt .Pagination.Total 0}}Показаны {{.Pagination.Start}}–{{.Pagination.End}} из {{.Pagination.Total}}{{else}}Записей нет{{end}}
+      </div>
+      <div class="pagination-actions">
+        {{if .Pagination.HasPrev}}<a class="btn secondary" href="{{.Pagination.PrevURL}}">Назад</a>{{else}}<span class="btn secondary disabled">Назад</span>{{end}}
+        <span class="page-state">Страница {{.Pagination.Page}} из {{.Pagination.TotalPages}}</span>
+        {{if .Pagination.HasNext}}<a class="btn secondary" href="{{.Pagination.NextURL}}">Вперёд</a>{{else}}<span class="btn secondary disabled">Вперёд</span>{{end}}
+      </div>
+    </nav>
+    {{end}}
+  </main>
+</div>
+<script src="/static/js/app.js"></script>
+</body>
+</html>

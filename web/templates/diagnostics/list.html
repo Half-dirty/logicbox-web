@@ -1,0 +1,10 @@
+<div class="toolbar">
+  <form class="toolbar" method="get">
+    <select name="level"><option value="">Все уровни</option><option value="info" {{if eq .Level "info"}}selected{{end}}>info</option><option value="warning" {{if eq .Level "warning"}}selected{{end}}>warning</option><option value="error" {{if eq .Level "error"}}selected{{end}}>error</option><option value="critical" {{if eq .Level "critical"}}selected{{end}}>critical</option></select>
+    <input class="search" name="q" placeholder="Поиск по сообщению, типу или коду" value="{{.Query}}">
+    <button type="submit">Применить</button>
+  </form>
+</div>
+<section class="panel"><div class="table-wrap"><table class="data-table"><tr><th>Дата</th><th>Объект</th><th>ПЛК</th><th>Уровень</th><th>Тип</th><th>Код</th><th>Сообщение</th></tr>
+{{range .Rows}}<tr><td>{{index . "happened_at"}}</td><td>{{index . "object_name"}}</td><td>{{index . "controller_name"}}</td><td><span class="badge info">{{index . "level"}}</span></td><td>{{index . "event_type"}}</td><td>{{index . "code"}}</td><td>{{index . "message"}}</td></tr>{{else}}<tr><td colspan="7" class="empty">Диагностические записи не найдены</td></tr>{{end}}
+</table></div></section>
