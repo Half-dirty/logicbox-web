@@ -13,7 +13,28 @@
       <div>Описание</div><div>{{index .Object "description"}}</div>
     </div>
   </div>
-  <div class="panel"><h2>Правило иерархии</h2><p class="small">Организация содержит участки, участок содержит стенды, стенд содержит шкафы. ПЛК привязываются только к шкафам, а на родительских объектах отображаются все ПЛК из подчинённых шкафов.</p></div>
+  <div class="panel">
+    <h2>Безопасность удаления</h2>
+    <p class="small">Удалить можно только пустой объект, который не связан с родителем. Для дочернего объекта сначала выполните отвязку, затем удаление.</p>
+    <div class="safety-list">
+      <div><span>Дочерние объекты</span><strong>{{index .DeleteState "children_count"}}</strong></div>
+      <div><span>ПЛК напрямую</span><strong>{{index .DeleteState "direct_controllers_count"}}</strong></div>
+      <div><span>Локальные клиенты</span><strong>{{index .DeleteState "sync_clients_count"}}</strong></div>
+      <div><span>Сессии синхронизации</span><strong>{{index .DeleteState "sync_sessions_count"}}</strong></div>
+    </div>
+    {{if .CanWrite}}
+    <div class="footer-actions">
+      {{if eq (index .DeleteState "can_detach") "true"}}
+      <form method="post" action="/objects/{{index .Object "id"}}/detach" onsubmit="return confirm('Отвязать объект от родителя? После этого его можно будет удалить или привязать заново.')"><button class="btn secondary" type="submit">Отвязать от родителя</button></form>
+      {{end}}
+      {{if eq (index .DeleteState "can_delete") "true"}}
+      <form method="post" action="/objects/{{index .Object "id"}}/delete" onsubmit="return confirm('Удалить пустой объект? Действие нельзя отменить.')"><button class="btn danger" type="submit">Удалить объект</button></form>
+      {{else}}
+      <span class="small blocked-text">{{index .DeleteState "delete_reason"}}</span>
+      {{end}}
+    </div>
+    {{end}}
+  </div>
 </section>
 <section class="panel" style="margin-top:16px">
   <div class="section-title"><h2>Подчинённые объекты</h2>{{if .CanWrite}}<a class="btn secondary" href="/objects/new">Добавить объект</a>{{end}}</div>

@@ -14,7 +14,28 @@
       <div>Описание</div><div>{{index .Controller "description"}}</div>
     </div>
   </div>
-  <div class="panel"><h2>Действия</h2><div class="tag-list"><a class="tag" href="/controllers/{{index .Controller "id"}}/configurations/upload">Загрузить конфигурацию</a><a class="tag" href="/diagnostics?q={{index .Controller "name"}}">Открыть диагностику</a><a class="tag" href="/attachments">Файлы</a></div></div>
+  <div class="panel">
+    <h2>Действия</h2>
+    <div class="button-grid">
+      <a class="btn" href="/controllers/{{index .Controller "id"}}/configurations/upload">Загрузить конфигурацию</a>
+      <a class="btn secondary" href="/diagnostics?q={{index .Controller "name"}}">Открыть диагностику</a>
+      <a class="btn secondary" href="/attachments">Файлы</a>
+    </div>
+    {{if .CanWrite}}
+    <div class="delete-box">
+      <h3>Удаление и архив</h3>
+      <p class="small">{{index .DeleteState "delete_reason"}}</p>
+      <div class="footer-actions">
+        {{if eq (index .DeleteState "can_archive") "true"}}
+        <form method="post" action="/controllers/{{index .Controller "id"}}/archive" onsubmit="return confirm('Перевести ПЛК в архив перед удалением?')"><button class="btn secondary" type="submit">Архивировать ПЛК</button></form>
+        {{end}}
+        {{if eq (index .DeleteState "can_delete") "true"}}
+        <form method="post" action="/controllers/{{index .Controller "id"}}/delete" onsubmit="return confirm('Удалить ПЛК? Если ПЛК в архиве, его архивные конфигурации, диагностика и файлы тоже будут удалены.')"><button class="btn danger" type="submit">Удалить ПЛК</button></form>
+        {{end}}
+      </div>
+    </div>
+    {{end}}
+  </div>
 </section>
 <section class="split" style="margin-top:16px">
   <div class="panel"><h2>Конфигурации</h2><div class="table-wrap"><table class="data-table"><tr><th>Версия</th><th>Дата</th><th>Текущая</th><th>Подтверждена</th></tr>{{range .Configs}}<tr data-href="/configurations/{{index . "id"}}"><td><a class="table-link" href="/configurations/{{index . "id"}}">{{index . "version_label"}}</a></td><td>{{index . "captured_at"}}</td><td>{{index . "is_current"}}</td><td>{{index . "is_verified"}}</td></tr>{{else}}<tr><td colspan="4" class="empty">Конфигураций нет</td></tr>{{end}}</table></div></div>

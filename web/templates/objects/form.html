@@ -6,9 +6,17 @@
     <div class="form-row"><label>Наименование</label><input name="name" value="{{index .Object "name"}}" required></div>
     <div class="form-row">
       <label>Тип объекта</label>
+      {{if .CanChangeType}}
       <select name="type" required data-object-type>
         {{range .ObjectTypes}}<option value="{{.Value}}" data-parent-type="{{.ParentType}}" {{if eq (index $.Object "type") .Value}}selected{{end}}>{{.Title}}</option>{{end}}
       </select>
+      {{else}}
+      <select disabled data-object-type>
+        {{range .ObjectTypes}}<option value="{{.Value}}" data-parent-type="{{.ParentType}}" {{if eq (index $.Object "type") .Value}}selected{{end}}>{{.Title}}</option>{{end}}
+      </select>
+      <input type="hidden" name="type" value="{{index .Object "type"}}">
+      <p class="form-help">{{.TypeLockReason}}</p>
+      {{end}}
       <p class="form-help">Иерархия фиксирована: организация → участок → стенд → шкаф. ПЛК можно привязать только к шкафу.</p>
     </div>
     <div class="form-row"><label>Расположение</label><input name="location" value="{{index .Object "location"}}"></div>

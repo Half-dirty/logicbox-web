@@ -1,0 +1,60 @@
+<section class="panel" style="margin-bottom:16px">
+  <div class="section-title">
+    <div>
+      <h2>Архив файлов</h2>
+      <p class="small">Здесь отображаются только файлы, связанные с объектами, к которым у пользователя есть доступ.</p>
+    </div>
+  </div>
+  <form class="toolbar" method="get">
+    <input class="search" name="q" placeholder="Поиск по файлу, объекту, ПЛК, версии или описанию" value="{{.Query}}">
+    <select name="source">
+      <option value="" {{if eq .Source ""}}selected{{end}}>Все источники</option>
+      <option value="controller" {{if eq .Source "controller"}}selected{{end}}>ПЛК</option>
+      <option value="configuration" {{if eq .Source "configuration"}}selected{{end}}>Конфигурации</option>
+      <option value="diagnostic" {{if eq .Source "diagnostic"}}selected{{end}}>Диагностика</option>
+      <option value="sync" {{if eq .Source "sync"}}selected{{end}}>Синхронизация</option>
+    </select>
+    <button type="submit">Применить</button>
+    <a class="btn secondary" href="/archive">Сбросить</a>
+  </form>
+</section>
+
+<section class="panel">
+  <p class="table-hint">Нажмите на имя файла, чтобы скачать архивный файл. Доступ проверяется по объекту, с которым связан файл.</p>
+  <div class="table-wrap">
+    <table class="data-table">
+      <tr>
+        <th>Файл</th>
+        <th>Источник</th>
+        <th>Объект</th>
+        <th>ПЛК</th>
+        <th>Тип</th>
+        <th>Размер</th>
+        <th>Автор</th>
+        <th>Дата</th>
+        <th>Описание</th>
+      </tr>
+      {{range .Rows}}
+      <tr>
+        <td>
+          <a class="table-link" href="/attachments/{{index . "id"}}/download">{{index . "file_name"}}</a>
+          {{if index . "checksum"}}<div class="small mono">{{index . "checksum"}}</div>{{end}}
+        </td>
+        <td>
+          <span class="badge info">{{index . "source_title"}}</span>
+          <div class="small">{{index . "source_label"}}</div>
+        </td>
+        <td>{{index . "object_path"}}</td>
+        <td>{{index . "controller_name"}}</td>
+        <td>{{index . "mime_type"}}</td>
+        <td>{{index . "size_bytes"}}</td>
+        <td>{{index . "uploaded_by"}}</td>
+        <td>{{index . "created_at"}}</td>
+        <td>{{index . "description"}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="9" class="empty">В архиве нет файлов, доступных текущему пользователю</td></tr>
+      {{end}}
+    </table>
+  </div>
+</section>

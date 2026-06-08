@@ -1,14 +1,33 @@
 <div class="backline"><a class="btn secondary" href="/configurations">← К списку конфигураций</a><a class="btn secondary" href="/controllers/{{index .Config "controller_id"}}">К контроллеру</a></div>
 <section class="split">
   <div class="panel">
-    <div class="section-title"><h2>{{index .Config "version_label"}}</h2>{{if or .IsAdmin .IsLead}}{{if eq (index .Config "is_verified") "true"}}<form method="post" action="/configurations/{{index .Config "id"}}/unverify"><button class="btn secondary" type="submit">Снять подтверждение</button></form>{{else}}<form method="post" action="/configurations/{{index .Config "id"}}/verify"><button type="submit">Подтвердить</button></form>{{end}}{{end}}</div>
+    <div class="section-title">
+      <h2>{{index .Config "version_label"}}</h2>
+      <div class="inline-actions">
+        {{if .CanWrite}}
+          {{if ne (index .Config "is_current") "true"}}
+          <form method="post" action="/configurations/{{index .Config "id"}}/set-current"><button class="btn secondary" type="submit">Сделать текущей</button></form>
+          {{end}}
+        {{end}}
+        {{if or .IsAdmin .IsLead}}
+          {{if eq (index .Config "is_verified") "true"}}
+          <form method="post" action="/configurations/{{index .Config "id"}}/unverify"><button class="btn secondary" type="submit">Снять подтверждение</button></form>
+          {{else}}
+          <form method="post" action="/configurations/{{index .Config "id"}}/verify"><button type="submit">Подтвердить</button></form>
+          {{end}}
+        {{end}}
+        {{if .CanWrite}}
+        <form method="post" action="/configurations/{{index .Config "id"}}/delete" data-confirm="Удалить конфигурацию и связанные файлы? Действие нельзя отменить."><button class="btn danger" type="submit">Удалить</button></form>
+        {{end}}
+      </div>
+    </div>
     <div class="kv">
       <div>Контроллер</div><div><a class="table-link" href="/controllers/{{index .Config "controller_id"}}">{{index .Config "controller_name"}}</a></div>
       <div>Объект</div><div>{{index .Config "object_name"}}</div>
       <div>Источник</div><div>{{index .Config "source"}}</div>
       <div>Дата</div><div>{{index .Config "captured_at"}}</div>
-      <div>Текущая</div><div>{{index .Config "is_current"}}</div>
-      <div>Подтверждена</div><div>{{index .Config "is_verified"}}</div>
+      <div>Текущая</div><div>{{if eq (index .Config "is_current") "true"}}Да{{else}}Нет{{end}}</div>
+      <div>Подтверждена</div><div>{{if eq (index .Config "is_verified") "true"}}Да{{else}}Нет{{end}}</div>
       <div>Загрузил</div><div>{{index .Config "uploaded_by"}}</div>
       <div>Подтвердил</div><div>{{index .Config "verified_by"}}</div>
       <div>Checksum</div><div>{{index .Config "checksum"}}</div>

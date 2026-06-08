@@ -6,3 +6,12 @@
 
 /* Hierarchy patch */
 .full-width{grid-column:1/-1}.type-pill{display:inline-block;padding:4px 9px;border-radius:999px;background:#f3f4f6;color:var(--text);font-size:12px;font-weight:700}.form-row.is-muted{opacity:.75}.form-row.is-muted select{background:#f9fafb}.tree-note{margin:8px 0 0;color:var(--muted);font-size:13px}.data-table .small{margin-top:3px}
+
+/* Safety actions patch */
+.inline-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}.inline-actions form{margin:0}.btn.danger,button.btn.danger{background:#fef3f2;color:var(--danger);border-color:#fecaca}.btn.danger:hover,button.btn.danger:hover{background:#fee4e2}.type-lock{padding:10px 12px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412}
+
+/* Detach/delete safety patch */
+.button-grid{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0 16px}.button-grid .btn{min-height:42px}.delete-box{margin-top:18px;padding:14px;border:1px dashed var(--border);border-radius:14px;background:#fbfcff}.delete-box h3{margin:0 0 8px;font-size:16px}.safety-list{display:grid;gap:8px;margin:12px 0}.safety-list div{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--border)}.safety-list div:last-child{border-bottom:0}.safety-list span{color:var(--muted)}.blocked-text{display:inline-flex;align-items:center;padding:9px 11px;border-radius:10px;background:#f9fafb;border:1px solid var(--border)}.footer-actions form{margin:0}
+
+/* Archive page */
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;word-break:break-all}
