@@ -1,0 +1,160 @@
+<div class="analytics-page">
+<section class="toolbar spread">
+  <div>
+    <p class="table-hint">Раздел агрегирует данные по объектам, ПЛК, конфигурациям, диагностике, синхронизациям и архиву. В выборку попадают только объекты, доступные текущему пользователю.</p>
+  </div>
+  <form method="get" class="inline-actions">
+    <label class="small" for="days">Период анализа</label>
+    <select id="days" name="days">
+      <option value="7" {{if eq .Days "7"}}selected{{end}}>7 дней</option>
+      <option value="30" {{if eq .Days "30"}}selected{{end}}>30 дней</option>
+      <option value="90" {{if eq .Days "90"}}selected{{end}}>90 дней</option>
+      <option value="180" {{if eq .Days "180"}}selected{{end}}>180 дней</option>
+      <option value="365" {{if eq .Days "365"}}selected{{end}}>365 дней</option>
+    </select>
+    <button type="submit">Применить</button>
+  </form>
+</section>
+
+<section class="card-grid analytics-kpi">
+  <div class="card"><div class="kicker">Объекты</div><div class="value">{{index .Stats "objects_count"}}</div><div class="small">доступные текущему пользователю</div></div>
+  <div class="card"><div class="kicker">ПЛК</div><div class="value">{{index .Stats "controllers_count"}}</div><div class="small">в разрешённых шкафах</div></div>
+  <div class="card"><div class="kicker">Конфигурации</div><div class="value">{{index .Stats "configs_count"}}</div><div class="small">текущих: {{index .Stats "current_configs_count"}}, подтверждённых: {{index .Stats "verified_configs_count"}}</div></div>
+  <div class="card"><div class="kicker">Диагностика за период</div><div class="value">{{index .Stats "diagnostics_period_count"}}</div><div class="small">проблемных событий: {{index .Stats "diagnostics_problem_count"}}</div></div>
+</section>
+
+<section class="card-grid analytics-kpi">
+  <div class="card"><div class="kicker">Без текущей конфигурации</div><div class="value">{{index .Stats "controllers_without_current_config"}}</div><div class="small">ПЛК требуют проверки</div></div>
+  <div class="card"><div class="kicker">Неподтверждённые конфигурации</div><div class="value">{{index .Stats "unverified_configs_count"}}</div><div class="small">ожидают ведущего инженера</div></div>
+  <div class="card"><div class="kicker">Размер архива</div><div class="value analytics-size">{{index .Stats "storage_size"}}</div><div class="small">файлы по доступным объектам</div></div>
+  <div class="card"><div class="kicker">Период</div><div class="value">{{.Days}}</div><div class="small">дней анализа</div></div>
+</section>
+
+<section class="split analytics-split">
+  <div class="panel">
+    <div class="section-title"><h2>Диагностические события по уровням</h2><a class="btn ghost" href="/diagnostics">Открыть диагностику</a></div>
+    <div class="chart-list">
+      {{range .DiagnosticsByLevel}}
+      <div class="chart-row">
+        <div class="chart-label"><span class="badge info">{{index . "level"}}</span><strong>{{index . "count"}}</strong></div>
+        <div class="bar"><span style="width:{{index . "percent"}}%"></span></div>
+        <div class="chart-percent">{{index . "percent"}}%</div>
+      </div>
+      {{else}}<div class="empty">За выбранный период диагностических событий нет</div>{{end}}
+    </div>
+  </div>
+  <div class="panel">
+    <div class="section-title"><h2>Состояние ПЛК</h2><a class="btn ghost" href="/controllers">Все ПЛК</a></div>
+    <div class="chart-list">
+      {{range .ControllersByStatus}}
+      <div class="chart-row">
+        <div class="chart-label"><span class="badge info">{{index . "status"}}</span><strong>{{index . "count"}}</strong></div>
+        <div class="bar"><span style="width:{{index . "percent"}}%"></span></div>
+        <div class="chart-percent">{{index . "percent"}}%</div>
+      </div>
+      {{else}}<div class="empty">ПЛК не найдены</div>{{end}}
+    </div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-title"><h2>Активность по дням</h2><span class="small">сравнение диагностических событий и сессий синхронизации</span></div>
+  <div class="activity-scroll">
+    <div class="activity-grid">
+      {{range .ActivityByDay}}
+      <div class="activity-day">
+        <div class="small">{{index . "day_label"}}</div>
+        <div class="activity-bars">
+          <span title="Диагностика: {{index . "diagnostics_count"}}" style="height:{{index . "diagnostics_percent"}}%"></span>
+          <em title="Синхронизации: {{index . "sync_count"}}" style="height:{{index . "sync_percent"}}%"></em>
+        </div>
+        <div class="activity-numbers">{{index . "diagnostics_count"}} / {{index . "sync_count"}}</div>
+      </div>
+      {{else}}<div class="empty">Нет данных для графика активности</div>{{end}}
+    </div>
+  </div>
+  <div class="legend"><span class="legend-mark diagnostics"></span>Диагностика <span class="legend-mark sync"></span>Синхронизации</div>
+</section>
+
+<section class="two-cols analytics-tables">
+  <div class="panel">
+    <div class="section-title"><h2>Объекты с наибольшим числом событий</h2></div>
+    <div class="table-wrap"><table>
+      <tr><th>Объект</th><th>Всего</th><th>Проблемные</th><th>Последнее событие</th></tr>
+      {{range .DiagnosticsByObject}}
+      <tr>
+        <td><a class="table-link" href="/objects/{{index . "id"}}">{{index . "object_path"}}</a></td>
+        <td>{{index . "diagnostics_count"}}</td>
+        <td>{{index . "problem_count"}}</td>
+        <td>{{index . "last_event_at"}}</td>
+      </tr>
+      {{else}}<tr><td colspan="4" class="empty">Нет событий за выбранный период</td></tr>{{end}}
+    </table></div>
+  </div>
+
+  <div class="panel">
+    <div class="section-title"><h2>Синхронизации по статусам</h2><a class="btn ghost" href="/sync/sessions">Сессии</a></div>
+    <div class="table-wrap"><table>
+      <tr><th>Статус</th><th>Количество</th><th>Доля</th><th>Последняя</th></tr>
+      {{range .SyncByStatus}}
+      <tr>
+        <td><span class="badge info">{{index . "status"}}</span></td>
+        <td>{{index . "count"}}</td>
+        <td>{{index . "percent"}}%</td>
+        <td>{{index . "last_started_at"}}</td>
+      </tr>
+      {{else}}<tr><td colspan="4" class="empty">Сессий за выбранный период нет</td></tr>{{end}}
+    </table></div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-title"><h2>Покрытие ПЛК конфигурациями</h2><a class="btn ghost" href="/configurations">Конфигурации</a></div>
+  <div class="table-wrap"><table>
+    <tr><th>Шкаф / объект</th><th>ПЛК</th><th>С текущей конфигурацией</th><th>С подтверждённой конфигурацией</th><th>Покрытие</th></tr>
+    {{range .ConfigCoverage}}
+    <tr>
+      <td><a class="table-link" href="/objects/{{index . "id"}}">{{index . "object_path"}}</a></td>
+      <td>{{index . "controllers_count"}}</td>
+      <td>{{index . "with_current_config"}}</td>
+      <td>{{index . "with_verified_config"}}</td>
+      <td>
+        <div class="mini-progress"><span style="width:{{index . "current_percent"}}%"></span></div>
+        <div class="small">текущие: {{index . "current_percent"}}%, подтверждённые: {{index . "verified_percent"}}%</div>
+      </td>
+    </tr>
+    {{else}}<tr><td colspan="5" class="empty">ПЛК не найдены</td></tr>{{end}}
+  </table></div>
+</section>
+
+<section class="analytics-stack analytics-tables">
+  <div class="panel">
+    <div class="section-title"><h2>ПЛК, требующие внимания</h2></div>
+    <div class="table-wrap"><table>
+      <tr><th>ПЛК</th><th>Объект</th><th>Текущая</th><th>Последняя конфигурация</th><th>Причина</th></tr>
+      {{range .StaleControllers}}
+      <tr>
+        <td><a class="table-link" href="/controllers/{{index . "id"}}">{{index . "controller_name"}}</a></td>
+        <td>{{index . "object_path"}}</td>
+        <td>{{index . "has_current_config"}}</td>
+        <td>{{index . "last_config_at"}}</td>
+        <td>{{index . "reason"}}</td>
+      </tr>
+      {{else}}<tr><td colspan="5" class="empty">Критичных отклонений не найдено</td></tr>{{end}}
+    </table></div>
+  </div>
+
+  <div class="panel">
+    <div class="section-title"><h2>Архив по источникам</h2><a class="btn ghost" href="/archive">Архив</a></div>
+    <div class="chart-list">
+      {{range .StorageBySource}}
+      <div class="chart-row">
+        <div class="chart-label"><strong>{{index . "source_title"}}</strong><span class="small">{{index . "files_count"}} файлов · {{index . "total_size"}}</span></div>
+        <div class="bar"><span style="width:{{index . "percent"}}%"></span></div>
+        <div class="chart-percent">{{index . "percent"}}%</div>
+      </div>
+      {{else}}<div class="empty">Файлов в архиве нет</div>{{end}}
+    </div>
+  </div>
+</section>
+</div>

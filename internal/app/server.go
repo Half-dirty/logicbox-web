@@ -72,6 +72,7 @@ func (s *Server) Register(app *fiber.App) {
 
 	private := app.Group("", s.requireAuth)
 	private.Get("/dashboard", s.dashboard)
+	private.Get("/analytics", s.analyticsDashboard)
 	private.Get("/objects", s.objectsList)
 	private.Get("/objects/new", s.objectsNew)
 	private.Post("/objects", s.objectsCreate)
