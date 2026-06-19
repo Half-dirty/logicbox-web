@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{{.Title}} | LogicBox Web</title>
+  <meta name="csrf-token" content="{{.CSRFToken}}">
   <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="/static/img/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/static/img/favicon.png">
@@ -44,7 +45,13 @@
       <div class="userbox">
         {{if .User}}
           <div>{{.User.FullName}}</div>
-          <div>{{.User.RoleTitle}} · <a href="/logout">Выйти</a></div>
+          <div class="user-role-line">
+            <span>{{.User.RoleTitle}} ·</span>
+            <form class="logout-form" method="post" action="/logout">
+              <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+              <button type="submit" class="link-button">Выйти</button>
+            </form>
+          </div>
         {{end}}
       </div>
     </header>

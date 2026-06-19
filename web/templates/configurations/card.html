@@ -1,15 +1,25 @@
-<div class="backline"><a class="btn secondary" href="/configurations">← К списку конфигураций</a><a class="btn secondary" href="/controllers/{{index .Config "controller_id"}}">К контроллеру</a></div>
+<div class="backline">
+  {{if .IsArchived}}
+    <a class="btn secondary" href="/archive/{{index .Config "controller_id"}}">← К архивному ПЛК</a>
+  {{else}}
+    <a class="btn secondary" href="/configurations">← К списку конфигураций</a>
+    <a class="btn secondary" href="/controllers/{{index .Config "controller_id"}}">К контроллеру</a>
+  {{end}}
+</div>
 <section class="split">
   <div class="panel">
     <div class="section-title">
       <h2>{{index .Config "version_label"}}</h2>
+      {{if .IsArchived}}
+        <span class="badge info">архив</span>
+      {{else}}
       <div class="inline-actions">
         {{if .CanWrite}}
           {{if ne (index .Config "is_current") "true"}}
           <form method="post" action="/configurations/{{index .Config "id"}}/set-current"><button class="btn secondary" type="submit">Сделать текущей</button></form>
           {{end}}
         {{end}}
-        {{if or .IsAdmin .IsLead}}
+        {{if and .CanWrite (or .IsAdmin .IsLead)}}
           {{if eq (index .Config "is_verified") "true"}}
           <form method="post" action="/configurations/{{index .Config "id"}}/unverify"><button class="btn secondary" type="submit">Снять подтверждение</button></form>
           {{else}}
@@ -20,9 +30,11 @@
         <form method="post" action="/configurations/{{index .Config "id"}}/delete" data-confirm="Удалить конфигурацию и связанные файлы? Действие нельзя отменить."><button class="btn danger" type="submit">Удалить</button></form>
         {{end}}
       </div>
+      {{end}}
     </div>
+    {{if .IsArchived}}<p class="table-hint">Конфигурация принадлежит архивному ПЛК. Изменение, подтверждение и удаление доступны только после разархивирования ПЛК.</p>{{end}}
     <div class="kv">
-      <div>Контроллер</div><div><a class="table-link" href="/controllers/{{index .Config "controller_id"}}">{{index .Config "controller_name"}}</a></div>
+      <div>Контроллер</div><div>{{if .IsArchived}}<a class="table-link" href="/archive/{{index .Config "controller_id"}}">{{index .Config "controller_name"}}</a>{{else}}<a class="table-link" href="/controllers/{{index .Config "controller_id"}}">{{index .Config "controller_name"}}</a>{{end}}</div>
       <div>Объект</div><div>{{index .Config "object_name"}}</div>
       <div>Источник</div><div>{{index .Config "source"}}</div>
       <div>Дата</div><div>{{index .Config "captured_at"}}</div>
@@ -34,5 +46,18 @@
       <div>Комментарий</div><div>{{index .Config "comment"}}</div>
     </div>
   </div>
-  <div class="panel"><h2>Файлы конфигурации</h2><div class="table-wrap"><table class="data-table"><tr><th>Файл</th><th>Размер</th><th>Дата</th></tr>{{range .Files}}<tr><td><a class="table-link" href="/attachments/{{index . "id"}}/download">{{index . "file_name"}}</a></td><td>{{index . "size_bytes"}}</td><td>{{index . "created_at"}}</td></tr>{{else}}<tr><td colspan="3" class="empty">Файлов нет</td></tr>{{end}}</table></div></div>
+  <div class="panel">
+    <h2>Файлы конфигурации</h2>
+    <p class="table-hint">Нажмите на имя файла, чтобы скачать вложение.</p>
+    <div class="table-wrap">
+      <table class="data-table">
+        <tr><th>Файл</th><th>Размер</th><th>Дата</th></tr>
+        {{range .Files}}
+        <tr><td><a class="table-link" href="/attachments/{{index . "id"}}/download">{{index . "file_name"}}</a></td><td>{{index . "size_bytes"}}</td><td>{{index . "created_at"}}</td></tr>
+        {{else}}
+        <tr><td colspan="3" class="empty">Файлов нет</td></tr>
+        {{end}}
+      </table>
+    </div>
+  </div>
 </section>

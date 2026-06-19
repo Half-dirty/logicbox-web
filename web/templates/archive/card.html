@@ -1,0 +1,89 @@
+<div class="backline"><a class="btn secondary" href="/archive">← К архиву ПЛК</a></div>
+<section class="split">
+  <div class="panel">
+    <div class="section-title"><h2>{{index .Controller "name"}}</h2><span class="badge info">архив</span></div>
+    <div class="kv">
+      <div>Последнее место</div><div>{{index .Controller "object_path"}}</div>
+      <div>Архивирован</div><div>{{index .Controller "archived_at"}}</div>
+      <div>IP</div><div>{{index .Controller "ip_address"}}</div>
+      <div>MAC</div><div>{{index .Controller "mac_address"}}</div>
+      <div>Модель</div><div>{{index .Controller "model"}}</div>
+      <div>Серийный номер</div><div>{{index .Controller "serial_number"}}</div>
+      <div>Прошивка</div><div>{{index .Controller "firmware_version"}}</div>
+      <div>Инвентарный номер</div><div>{{index .Controller "inventory_number"}}</div>
+      <div>Описание</div><div>{{index .Controller "description"}}</div>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>Действия</h2>
+    <p class="small">Заархивированный ПЛК не занимает шкаф и не отображается в обычных списках файлов, конфигураций и диагностики. Все связанные данные доступны только из этой архивной карточки.</p>
+    {{if .CanWrite}}
+    <div class="footer-actions">
+      <form method="post" action="/archive/{{index .Controller "id"}}/unarchive" onsubmit="return confirm('Разархивировать ПЛК? Если исходный шкаф существует, ПЛК вернётся туда. Если шкаф удалён, ПЛК станет свободным.')">
+        <button class="btn secondary" type="submit">Разархивировать</button>
+      </form>
+      <form method="post" action="/controllers/{{index .Controller "id"}}/delete" onsubmit="return confirm('Окончательно удалить этот архивный ПЛК? Все привязанные файлы будут удалены с диска и больше не будут отображаться.')">
+        <button class="btn danger" type="submit">Удалить ПЛК и его файлы</button>
+      </form>
+    </div>
+    {{end}}
+  </div>
+</section>
+
+<section class="split" style="margin-top:16px">
+  <div class="panel">
+    <h2>Конфигурации</h2>
+    <p class="table-hint">Нажмите на версию, чтобы открыть карточку конфигурации и скачать связанные файлы.</p>
+    <div class="table-wrap">
+      <table class="data-table">
+        <tr><th>Версия</th><th>Дата</th><th>Текущая</th><th>Подтверждена</th></tr>
+        {{range .Configs}}
+        <tr data-href="/configurations/{{index . "id"}}">
+          <td><a class="table-link" href="/configurations/{{index . "id"}}">{{index . "version_label"}}</a></td>
+          <td>{{index . "captured_at"}}</td>
+          <td>{{index . "is_current"}}</td>
+          <td>{{index . "is_verified"}}</td>
+        </tr>
+        {{else}}
+        <tr><td colspan="4" class="empty">Конфигураций нет</td></tr>
+        {{end}}
+      </table>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>Последняя диагностика</h2>
+    <div class="table-wrap">
+      <table class="data-table">
+        <tr><th>Дата</th><th>Уровень</th><th>Сообщение</th></tr>
+        {{range .Diagnostics}}
+        <tr><td>{{index . "happened_at"}}</td><td>{{index . "level"}}</td><td>{{index . "message"}}</td></tr>
+        {{else}}
+        <tr><td colspan="3" class="empty">Записей нет</td></tr>
+        {{end}}
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="panel" style="margin-top:16px">
+  <h2>Архивные файлы</h2>
+  <p class="table-hint">Здесь отображаются прямые файлы ПЛК, файлы конфигураций и файлы диагностики. Нажмите на имя файла, чтобы скачать его.</p>
+  <div class="table-wrap">
+    <table class="data-table">
+      <tr><th>Файл</th><th>Источник</th><th>Тип</th><th>Размер</th><th>Дата</th><th>Описание</th>{{if .CanWrite}}<th>Действие</th>{{end}}</tr>
+      {{range .Files}}
+      <tr>
+        <td><a class="table-link" href="/attachments/{{index . "id"}}/download">{{index . "file_name"}}</a>{{if index . "checksum"}}<div class="small mono">{{index . "checksum"}}</div>{{end}}</td>
+        <td><span class="badge info">{{index . "source_title"}}</span></td>
+        <td>{{index . "mime_type"}}</td>
+        <td>{{index . "size_bytes"}}</td>
+        <td>{{index . "created_at"}}</td>
+        <td>{{index . "description"}}</td>
+        {{if $.CanWrite}}<td><form method="post" action="/archive/files/{{index . "id"}}/delete" onsubmit="return confirm('Удалить этот архивный файл?')"><button class="btn danger" type="submit">Удалить</button></form></td>{{end}}
+      </tr>
+      {{else}}
+      <tr><td colspan="7" class="empty">Файлов нет</td></tr>
+      {{end}}
+    </table>
+  </div>
+</section>

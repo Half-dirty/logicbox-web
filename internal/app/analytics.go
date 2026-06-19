@@ -79,14 +79,14 @@ func (s *Server) analyticsStats(ctx context.Context, u *User, since time.Time) (
 	return s.oneRow(ctx, fmt.Sprintf(`
 SELECT
   (SELECT COUNT(*)::text FROM exploitation_objects o WHERE %s) AS objects_count,
-  (SELECT COUNT(*)::text FROM controllers c JOIN exploitation_objects o ON o.id=c.object_id WHERE %s) AS controllers_count,
-  (SELECT COUNT(*)::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE %s) AS configs_count,
-  (SELECT COUNT(*)::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE %s AND cfg.is_current=true) AS current_configs_count,
-  (SELECT COUNT(*)::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE %s AND cfg.is_verified=true) AS verified_configs_count,
-  (SELECT COUNT(*)::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE %s AND cfg.is_verified=false) AS unverified_configs_count,
-  (SELECT COUNT(*)::text FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE %s AND d.happened_at >= $%d) AS diagnostics_period_count,
-  (SELECT COUNT(*)::text FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE %s AND d.happened_at >= $%d AND lower(d.level) IN ('error','critical','авария','ошибка')) AS diagnostics_problem_count,
-  (SELECT COUNT(*)::text FROM controllers c JOIN exploitation_objects o ON o.id=c.object_id WHERE %s AND NOT EXISTS (SELECT 1 FROM configurations cfg WHERE cfg.controller_id=c.id AND cfg.is_current=true)) AS controllers_without_current_config,
+  (SELECT COUNT(*)::text FROM controllers c JOIN exploitation_objects o ON o.id=c.object_id WHERE c.is_deleted=false AND c.status<>'archived' AND %s) AS controllers_count,
+  (SELECT COUNT(*)::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND %s) AS configs_count,
+  (SELECT COUNT(*)::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND %s AND cfg.is_current=true) AS current_configs_count,
+  (SELECT COUNT(*)::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND %s AND cfg.is_verified=true) AS verified_configs_count,
+  (SELECT COUNT(*)::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND %s AND cfg.is_verified=false) AS unverified_configs_count,
+  (SELECT COUNT(*)::text FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE d.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND %s AND d.happened_at >= $%d) AS diagnostics_period_count,
+  (SELECT COUNT(*)::text FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE d.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND %s AND d.happened_at >= $%d AND lower(d.level) IN ('error','critical','авария','ошибка')) AS diagnostics_problem_count,
+  (SELECT COUNT(*)::text FROM controllers c JOIN exploitation_objects o ON o.id=c.object_id WHERE c.is_deleted=false AND c.status<>'archived' AND %s AND NOT EXISTS (SELECT 1 FROM configurations cfg WHERE cfg.controller_id=c.id AND cfg.is_current=true AND cfg.is_deleted=false)) AS controllers_without_current_config,
   (SELECT pg_size_pretty(coalesce(SUM(a.size_bytes),0)::bigint)
      FROM attachments a
      LEFT JOIN controllers ctrl ON ctrl.id=a.controller_id
@@ -96,7 +96,7 @@ SELECT
      LEFT JOIN controllers cfg_ctrl ON cfg_ctrl.id=cfg.controller_id
      LEFT JOIN controllers diag_ctrl ON diag_ctrl.id=dr.controller_id
      LEFT JOIN exploitation_objects o ON o.id=coalesce(ctrl.object_id, cfg_ctrl.object_id, diag_ctrl.object_id, ss.object_id)
-     WHERE %s) AS storage_size
+     WHERE a.is_deleted=false AND coalesce(ctrl.status, cfg_ctrl.status, diag_ctrl.status, '')<>'archived' AND coalesce(ctrl.is_deleted, cfg_ctrl.is_deleted, diag_ctrl.is_deleted, false)=false AND %s) AS storage_size
 `, where, where, where, where, where, where, where, sinceArg, where, sinceArg, where, where), args...)
 }
 
@@ -109,7 +109,7 @@ WITH grouped AS (
   FROM diagnostic_records d
   JOIN controllers c ON c.id=d.controller_id
   JOIN exploitation_objects o ON o.id=c.object_id
-  WHERE %s AND d.happened_at >= $%d
+  WHERE d.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND %s AND d.happened_at >= $%d
   GROUP BY coalesce(nullif(lower(d.level),''),'info')
 )
 SELECT level,
@@ -134,7 +134,7 @@ JOIN exploitation_objects o ON o.id=c.object_id
 LEFT JOIN exploitation_objects stand ON stand.id=o.parent_id
 LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
 LEFT JOIN exploitation_objects org ON org.id=site.parent_id
-WHERE %s AND d.happened_at >= $%d
+WHERE d.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND %s AND d.happened_at >= $%d
 GROUP BY o.id, object_path
 ORDER BY COUNT(*) FILTER (WHERE lower(d.level) IN ('error','critical','авария','ошибка')) DESC, COUNT(d.id) DESC, object_path
 LIMIT 10`, where, len(args)), args...)
@@ -147,7 +147,7 @@ WITH grouped AS (
   SELECT coalesce(nullif(lower(c.status),''),'unknown') AS status, COUNT(*) AS cnt
   FROM controllers c
   JOIN exploitation_objects o ON o.id=c.object_id
-  WHERE %s
+  WHERE c.is_deleted=false AND c.status<>'archived' AND %s
   GROUP BY coalesce(nullif(lower(c.status),''),'unknown')
 )
 SELECT status,
@@ -172,9 +172,9 @@ JOIN exploitation_objects o ON o.id=c.object_id
 LEFT JOIN exploitation_objects stand ON stand.id=o.parent_id
 LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
 LEFT JOIN exploitation_objects org ON org.id=site.parent_id
-LEFT JOIN configurations cur ON cur.controller_id=c.id AND cur.is_current=true
-LEFT JOIN configurations ver ON ver.controller_id=c.id AND ver.is_verified=true
-WHERE %s
+LEFT JOIN configurations cur ON cur.controller_id=c.id AND cur.is_current=true AND cur.is_deleted=false
+LEFT JOIN configurations ver ON ver.controller_id=c.id AND ver.is_verified=true AND ver.is_deleted=false
+WHERE c.is_deleted=false AND c.status<>'archived' AND %s
 GROUP BY o.id, object_path
 ORDER BY COUNT(DISTINCT c.id) DESC, object_path
 LIMIT 10`, where), args...)
@@ -220,10 +220,10 @@ JOIN exploitation_objects o ON o.id=c.object_id
 LEFT JOIN exploitation_objects stand ON stand.id=o.parent_id
 LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
 LEFT JOIN exploitation_objects org ON org.id=site.parent_id
-LEFT JOIN configurations cfg ON cfg.controller_id=c.id
-LEFT JOIN configurations cur ON cur.controller_id=c.id AND cur.is_current=true
-LEFT JOIN diagnostic_records d ON d.controller_id=c.id
-WHERE %s
+LEFT JOIN configurations cfg ON cfg.controller_id=c.id AND cfg.is_deleted=false
+LEFT JOIN configurations cur ON cur.controller_id=c.id AND cur.is_current=true AND cur.is_deleted=false
+LEFT JOIN diagnostic_records d ON d.controller_id=c.id AND d.is_deleted=false
+WHERE c.is_deleted=false AND c.status<>'archived' AND %s
 GROUP BY c.id, c.name, c.status, object_path
 HAVING COUNT(cur.id)=0 OR MAX(cfg.captured_at) IS NULL OR MAX(cfg.captured_at) < $%d OR MAX(d.happened_at) IS NULL OR MAX(d.happened_at) < $%d
 ORDER BY COUNT(cur.id), MAX(cfg.captured_at) NULLS FIRST, MAX(d.happened_at) NULLS FIRST, c.name
@@ -251,7 +251,7 @@ WITH scoped AS (
   LEFT JOIN controllers cfg_ctrl ON cfg_ctrl.id=cfg.controller_id
   LEFT JOIN controllers diag_ctrl ON diag_ctrl.id=dr.controller_id
   LEFT JOIN exploitation_objects o ON o.id=coalesce(ctrl.object_id, cfg_ctrl.object_id, diag_ctrl.object_id, ss.object_id)
-  WHERE %s
+  WHERE a.is_deleted=false AND coalesce(ctrl.status, cfg_ctrl.status, diag_ctrl.status, '')<>'archived' AND coalesce(ctrl.is_deleted, cfg_ctrl.is_deleted, diag_ctrl.is_deleted, false)=false AND %s
 ), grouped AS (
   SELECT source_title, COUNT(*) AS files_count, coalesce(SUM(size_bytes),0) AS total_bytes
   FROM scoped
@@ -282,7 +282,7 @@ WITH days AS (
   FROM diagnostic_records d
   JOIN controllers c ON c.id=d.controller_id
   JOIN exploitation_objects o ON o.id=c.object_id
-  WHERE %s AND d.happened_at >= $%d
+  WHERE d.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND %s AND d.happened_at >= $%d
   GROUP BY date_trunc('day', d.happened_at)
 ), syncs AS (
   SELECT date_trunc('day', ss.started_at) AS day, COUNT(*) AS cnt

@@ -1,10 +1,10 @@
 <div class="backline"><a class="btn secondary" href="/controllers">← К списку контроллеров</a></div>
-<div class="tabs"><a class="active" href="/controllers/{{index .Controller "id"}}">Обзор</a><a href="/controllers/{{index .Controller "id"}}/configurations/upload">Загрузить конфигурацию</a></div>
+<div class="tabs"><a class="active" href="/controllers/{{index .Controller "id"}}">Обзор</a>{{if .CanWrite}}<a href="/controllers/{{index .Controller "id"}}/configurations/upload">Загрузить конфигурацию</a>{{end}}</div>
 <section class="split">
   <div class="panel">
     <div class="section-title"><h2>{{index .Controller "name"}}</h2>{{if .CanWrite}}<a class="btn secondary" href="/controllers/{{index .Controller "id"}}/edit">Редактировать</a>{{end}}</div>
     <div class="kv">
-      <div>Место установки</div><div><a class="table-link" href="/objects/{{index .Controller "object_id"}}">{{index .Controller "object_path"}}</a></div>
+      <div>Место установки</div><div>{{if index .Controller "object_id"}}<a class="table-link" href="/objects/{{index .Controller "object_id"}}">{{index .Controller "object_path"}}</a>{{else}}{{index .Controller "object_path"}}{{end}}</div>
       <div>IP</div><div>{{index .Controller "ip_address"}}</div>
       <div>MAC</div><div>{{index .Controller "mac_address"}}</div>
       <div>Модель</div><div>{{index .Controller "model"}}</div>
@@ -17,7 +17,7 @@
   <div class="panel">
     <h2>Действия</h2>
     <div class="button-grid">
-      <a class="btn" href="/controllers/{{index .Controller "id"}}/configurations/upload">Загрузить конфигурацию</a>
+      {{if .CanWrite}}<a class="btn" href="/controllers/{{index .Controller "id"}}/configurations/upload">Загрузить конфигурацию</a>{{end}}
       <a class="btn secondary" href="/diagnostics?q={{index .Controller "name"}}">Открыть диагностику</a>
       <a class="btn secondary" href="/attachments">Файлы</a>
     </div>
@@ -30,7 +30,7 @@
         <form method="post" action="/controllers/{{index .Controller "id"}}/archive" onsubmit="return confirm('Перевести ПЛК в архив перед удалением?')"><button class="btn secondary" type="submit">Архивировать ПЛК</button></form>
         {{end}}
         {{if eq (index .DeleteState "can_delete") "true"}}
-        <form method="post" action="/controllers/{{index .Controller "id"}}/delete" onsubmit="return confirm('Удалить ПЛК? Если ПЛК в архиве, его архивные конфигурации, диагностика и файлы тоже будут удалены.')"><button class="btn danger" type="submit">Удалить ПЛК</button></form>
+        <form method="post" action="/controllers/{{index .Controller "id"}}/delete" onsubmit="return confirm('Удалить ПЛК? Все привязанные к нему файлы будут удалены, а сам ПЛК будет скрыт флагом удаления.')"><button class="btn danger" type="submit">Удалить ПЛК</button></form>
         {{end}}
       </div>
     </div>

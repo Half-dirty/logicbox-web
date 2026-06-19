@@ -38,6 +38,7 @@ func (s *LocalStorage) Save(fileHeader *multipart.FileHeader, category string) (
 		return SavedFile{}, fmt.Errorf("file is too large")
 	}
 	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	originalName := safeOriginalName(fileHeader.Filename, ext)
 	if !allowedExt(ext) {
 		return SavedFile{}, fmt.Errorf("file extension %s is not allowed", ext)
 	}
@@ -71,7 +72,7 @@ func (s *LocalStorage) Save(fileHeader *multipart.FileHeader, category string) (
 		mimeType = "application/octet-stream"
 	}
 	return SavedFile{
-		OriginalName: fileHeader.Filename,
+		OriginalName: originalName,
 		MimeType:     mimeType,
 		SizeBytes:    written,
 		StoragePath:  path,
@@ -79,6 +80,20 @@ func (s *LocalStorage) Save(fileHeader *multipart.FileHeader, category string) (
 	}, nil
 }
 
+func safeOriginalName(name string, ext string) string {
+	name = strings.TrimSpace(filepath.Base(name))
+	name = strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 || r == '/' || r == '\\' || r == '\r' || r == '\n' {
+			return '_'
+		}
+		return r
+	}, name)
+	name = strings.Trim(name, " .")
+	if name == "" {
+		return "file" + ext
+	}
+	return name
+}
 func allowedExt(ext string) bool {
 	switch ext {
 	case ".txt", ".log", ".json", ".yaml", ".yml", ".xml", ".csv", ".zip", ".pdf", ".bin", ".conf", ".cfg":

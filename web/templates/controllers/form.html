@@ -1,8 +1,9 @@
 <div class="backline"><a class="btn secondary" href="{{if index .Controller "id"}}/controllers/{{index .Controller "id"}}{{else}}/controllers{{end}}">← Назад</a></div>
 <section class="panel">
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
 <form method="post" action="{{.Action}}">
   <div class="form-grid">
-    <div class="form-row"><label>Шкаф установки</label><select name="object_id" required>{{range .Objects}}<option value="{{index . "id"}}" {{if eq (index $.Controller "object_id") (index . "id")}}selected{{end}}>{{index . "name"}}</option>{{end}}</select><p class="form-help">ПЛК можно привязать только к объекту типа «Шкаф».</p></div>
+    <div class="form-row"><label>Шкаф установки</label>{{if .ObjectLocked}}<select disabled>{{range .Objects}}<option value="{{index . "id"}}" selected>{{index . "name"}}</option>{{end}}</select><input type="hidden" name="object_id" value="{{index .Controller "object_id"}}"><p class="form-help">{{.ObjectLockReason}}</p>{{else}}<select name="object_id" required>{{range .Objects}}<option value="{{index . "id"}}" {{if eq (index $.Controller "object_id") (index . "id")}}selected{{end}}>{{index . "name"}}</option>{{end}}</select><p class="form-help">ПЛК можно привязать только к объекту типа «Шкаф».</p>{{end}}</div>
     <div class="form-row"><label>Имя контроллера</label><input name="name" value="{{index .Controller "name"}}" required></div>
     <div class="form-row"><label>IP-адрес</label><input name="ip_address" value="{{index .Controller "ip_address"}}"></div>
     <div class="form-row"><label>MAC-адрес</label><input name="mac_address" value="{{index .Controller "mac_address"}}"></div>
@@ -10,7 +11,7 @@
     <div class="form-row"><label>Серийный номер</label><input name="serial_number" value="{{index .Controller "serial_number"}}"></div>
     <div class="form-row"><label>Версия прошивки</label><input name="firmware_version" value="{{index .Controller "firmware_version"}}"></div>
     <div class="form-row"><label>Инвентарный номер</label><input name="inventory_number" value="{{index .Controller "inventory_number"}}"></div>
-    <div class="form-row"><label>Статус</label><select name="status"><option value="active" {{if eq (index .Controller "status") "active"}}selected{{end}}>active</option><option value="inactive" {{if eq (index .Controller "status") "inactive"}}selected{{end}}>inactive</option><option value="archived" {{if eq (index .Controller "status") "archived"}}selected{{end}}>archived</option></select></div>
+    <div class="form-row"><label>Статус</label><select name="status"><option value="active" {{if eq (index .Controller "status") "active"}}selected{{end}}>active</option><option value="inactive" {{if eq (index .Controller "status") "inactive"}}selected{{end}}>inactive</option></select><p class="form-help">Архивирование и удаление выполняются только отдельными действиями.</p></div>
   </div>
   <div class="form-row"><label>Описание</label><textarea name="description" rows="5">{{index .Controller "description"}}</textarea></div>
   <div class="footer-actions"><button type="submit">Сохранить</button><a class="btn secondary" href="/controllers">Отмена</a></div>

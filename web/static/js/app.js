@@ -55,3 +55,21 @@ document.addEventListener('change', function (event) {
 });
 
 document.addEventListener('DOMContentLoaded', updateObjectParentOptions);
+
+function attachCSRFToken() {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  const token = meta ? meta.getAttribute('content') : '';
+  if (!token) return;
+  document.querySelectorAll('form').forEach((form) => {
+    const method = (form.getAttribute('method') || 'get').toLowerCase();
+    if (method !== 'post') return;
+    if (form.querySelector('input[name="_csrf"]')) return;
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = '_csrf';
+    input.value = token;
+    form.appendChild(input);
+  });
+}
+
+document.addEventListener('DOMContentLoaded', attachCSRFToken);

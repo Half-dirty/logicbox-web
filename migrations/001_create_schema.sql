@@ -47,15 +47,15 @@ CREATE TABLE IF NOT EXISTS user_object_access (
 
 CREATE TABLE IF NOT EXISTS sync_clients (
     id BIGSERIAL PRIMARY KEY,
-    object_id BIGINT NOT NULL REFERENCES exploitation_objects(id) ON DELETE CASCADE,
+    object_id BIGINT REFERENCES exploitation_objects(id) ON DELETE SET NULL,
+    archived_from_object_id BIGINT REFERENCES exploitation_objects(id) ON DELETE SET NULL,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     api_token_hash TEXT NOT NULL,
     responsible_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'active',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    last_used_at TIMESTAMPTZ,
-    UNIQUE(object_id, name)
+    last_used_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS sync_sessions (
@@ -78,7 +78,8 @@ CREATE TABLE IF NOT EXISTS sync_sessions (
 
 CREATE TABLE IF NOT EXISTS controllers (
     id BIGSERIAL PRIMARY KEY,
-    object_id BIGINT NOT NULL REFERENCES exploitation_objects(id) ON DELETE CASCADE,
+    object_id BIGINT REFERENCES exploitation_objects(id) ON DELETE SET NULL,
+    archived_from_object_id BIGINT REFERENCES exploitation_objects(id) ON DELETE SET NULL,
     name TEXT NOT NULL,
     ip_address INET,
     mac_address MACADDR,
@@ -87,11 +88,13 @@ CREATE TABLE IF NOT EXISTS controllers (
     firmware_version TEXT NOT NULL DEFAULT '',
     inventory_number TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active',
+    archived_at TIMESTAMPTZ,
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    deleted_at TIMESTAMPTZ,
     description TEXT NOT NULL DEFAULT '',
     created_by_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE(object_id, name)
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS configurations (
@@ -108,6 +111,8 @@ CREATE TABLE IF NOT EXISTS configurations (
     verified_at TIMESTAMPTZ,
     checksum TEXT NOT NULL DEFAULT '',
     comment TEXT NOT NULL DEFAULT '',
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    deleted_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -122,6 +127,8 @@ CREATE TABLE IF NOT EXISTS diagnostic_records (
     code TEXT NOT NULL DEFAULT '',
     message TEXT NOT NULL,
     raw_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    deleted_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -138,6 +145,8 @@ CREATE TABLE IF NOT EXISTS attachments (
     storage_path TEXT NOT NULL,
     checksum TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    deleted_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK (
         controller_id IS NOT NULL OR configuration_id IS NOT NULL OR diagnostic_record_id IS NOT NULL OR sync_session_id IS NOT NULL
@@ -156,6 +165,25 @@ CREATE TABLE IF NOT EXISTS audit_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Совместимость с уже созданными БД: CREATE TABLE IF NOT EXISTS не добавляет новые поля в старые таблицы.
+-- Поэтому поля архивирования и мягкого удаления добавляются до индексов, которые на них ссылаются.
+ALTER TABLE sync_clients ADD COLUMN IF NOT EXISTS archived_from_object_id BIGINT REFERENCES exploitation_objects(id) ON DELETE SET NULL;
+
+ALTER TABLE controllers ADD COLUMN IF NOT EXISTS archived_from_object_id BIGINT REFERENCES exploitation_objects(id) ON DELETE SET NULL;
+ALTER TABLE controllers ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE controllers ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE controllers ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
+ALTER TABLE configurations ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE configurations ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE configurations ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
+ALTER TABLE diagnostic_records ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE diagnostic_records ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
+ALTER TABLE attachments ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE attachments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_users_role_id ON users(role_id);
 CREATE INDEX IF NOT EXISTS idx_objects_parent_id ON exploitation_objects(parent_id);
 CREATE INDEX IF NOT EXISTS idx_user_access_user_object ON user_object_access(user_id, object_id);
@@ -163,9 +191,14 @@ CREATE INDEX IF NOT EXISTS idx_sync_clients_object_id ON sync_clients(object_id)
 CREATE INDEX IF NOT EXISTS idx_sync_sessions_object_id ON sync_sessions(object_id);
 CREATE INDEX IF NOT EXISTS idx_sync_sessions_client_id ON sync_sessions(sync_client_id);
 CREATE INDEX IF NOT EXISTS idx_controllers_object_id ON controllers(object_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_controllers_active_object_name ON controllers(object_id, name) WHERE is_deleted=false AND status<>'archived' AND object_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_controllers_archive_state ON controllers(status, is_deleted, archived_at);
 CREATE INDEX IF NOT EXISTS idx_configurations_controller_id ON configurations(controller_id);
+CREATE INDEX IF NOT EXISTS idx_configurations_deleted ON configurations(is_deleted);
 CREATE INDEX IF NOT EXISTS idx_diagnostics_controller_id ON diagnostic_records(controller_id);
+CREATE INDEX IF NOT EXISTS idx_diagnostics_deleted ON diagnostic_records(is_deleted);
 CREATE INDEX IF NOT EXISTS idx_attachments_controller_id ON attachments(controller_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_deleted ON attachments(is_deleted);
 CREATE INDEX IF NOT EXISTS idx_audit_user_id ON audit_events(user_id);
 
 CREATE OR REPLACE FUNCTION set_updated_at()

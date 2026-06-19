@@ -12,6 +12,7 @@
 </head>
 <body class="login-page">
 <form class="login-card" method="post" action="/login">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
   <h1>LogicBox Web</h1>
   <p class="small">Веб-приложение для учета конфигураций, диагностики, файлов и синхронизаций ПЛК LogicBox.</p>
   {{if .Error}}<div class="error">{{.Error}}</div>{{end}}

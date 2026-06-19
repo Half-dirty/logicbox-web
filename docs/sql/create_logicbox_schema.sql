@@ -156,6 +156,25 @@ CREATE TABLE IF NOT EXISTS audit_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Совместимость с уже созданными БД: CREATE TABLE IF NOT EXISTS не добавляет новые поля в старые таблицы.
+-- Поэтому поля архивирования и мягкого удаления добавляются до индексов, которые на них ссылаются.
+ALTER TABLE sync_clients ADD COLUMN IF NOT EXISTS archived_from_object_id BIGINT REFERENCES exploitation_objects(id) ON DELETE SET NULL;
+
+ALTER TABLE controllers ADD COLUMN IF NOT EXISTS archived_from_object_id BIGINT REFERENCES exploitation_objects(id) ON DELETE SET NULL;
+ALTER TABLE controllers ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE controllers ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE controllers ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
+ALTER TABLE configurations ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE configurations ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE configurations ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
+ALTER TABLE diagnostic_records ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE diagnostic_records ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
+ALTER TABLE attachments ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE attachments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_users_role_id ON users(role_id);
 CREATE INDEX IF NOT EXISTS idx_objects_parent_id ON exploitation_objects(parent_id);
 CREATE INDEX IF NOT EXISTS idx_user_access_user_object ON user_object_access(user_id, object_id);

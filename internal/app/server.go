@@ -2,13 +2,16 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -63,10 +66,10 @@ func (s *Server) Register(app *fiber.App) {
 	app.Use(logger.New())
 	app.Static("/static", "./web/static")
 	app.Get("/health", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"status": "ok"}) })
+	app.Use(s.csrfGuard)
 
 	app.Get("/login", s.showLogin)
 	app.Post("/login", s.login)
-	app.Get("/logout", s.logout)
 	app.Post("/logout", s.logout)
 	app.Get("/", func(c *fiber.Ctx) error { return c.Redirect("/dashboard") })
 
@@ -103,6 +106,9 @@ func (s *Server) Register(app *fiber.App) {
 	private.Get("/diagnostics", s.diagnosticsList)
 	private.Get("/attachments", s.attachmentsList)
 	private.Get("/archive", s.archiveList)
+	private.Get("/archive/:id", s.archiveControllerCard)
+	private.Post("/archive/:id/unarchive", s.controllerUnarchive)
+	private.Post("/archive/files/:id/delete", s.archiveAttachmentDelete)
 	private.Post("/attachments/upload", s.attachmentUpload)
 	private.Get("/attachments/:id/download", s.attachmentDownload)
 
@@ -126,8 +132,49 @@ func (s *Server) Register(app *fiber.App) {
 	api.Post("/sync/import", s.apiSyncImport)
 }
 
+func (s *Server) csrfToken(c *fiber.Ctx) string {
+	sess, err := s.Store.Get(c)
+	if err != nil {
+		return ""
+	}
+	if token, ok := sess.Get("csrf_token").(string); ok && len(token) >= 32 {
+		return token
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	token := base64.RawURLEncoding.EncodeToString(b)
+	sess.Set("csrf_token", token)
+	_ = sess.Save()
+	return token
+}
+
+func (s *Server) csrfGuard(c *fiber.Ctx) error {
+	method := strings.ToUpper(c.Method())
+	if method != fiber.MethodPost && method != fiber.MethodPut && method != fiber.MethodPatch && method != fiber.MethodDelete {
+		return c.Next()
+	}
+	if strings.HasPrefix(c.Path(), "/api/v1/") {
+		return c.Next()
+	}
+	sess, err := s.Store.Get(c)
+	if err != nil {
+		return err
+	}
+	expected, _ := sess.Get("csrf_token").(string)
+	provided := c.FormValue("_csrf")
+	if provided == "" {
+		provided = c.Get("X-CSRF-Token")
+	}
+	if expected == "" || provided == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(provided)) != 1 {
+		return s.forbidden(c, "Проверка защитного токена формы не пройдена. Обновите страницу и повторите действие.")
+	}
+	return c.Next()
+}
+
 func (s *Server) showLogin(c *fiber.Ctx) error {
-	return c.Render("auth/login", fiber.Map{"Title": "Вход", "Error": c.Query("error")})
+	return c.Render("auth/login", fiber.Map{"Title": "Вход", "Error": c.Query("error"), "CSRFToken": s.csrfToken(c)})
 }
 
 func (s *Server) login(c *fiber.Ctx) error {
@@ -166,6 +213,11 @@ func (s *Server) logout(c *fiber.Ctx) error {
 func (s *Server) requireAuth(c *fiber.Ctx) error {
 	u, err := s.currentUser(c)
 	if err != nil || u == nil {
+		return c.Redirect("/login")
+	}
+	if u.Status != "active" {
+		sess, _ := s.Store.Get(c)
+		_ = sess.Destroy()
 		return c.Redirect("/login")
 	}
 	c.Locals("user", u)
@@ -224,12 +276,13 @@ func (s *Server) mustUser(c *fiber.Ctx) *User {
 func (s *Server) viewData(c *fiber.Ctx, title, active string, data fiber.Map) fiber.Map {
 	u := s.mustUser(c)
 	base := fiber.Map{
-		"Title":    title,
-		"Active":   active,
-		"User":     u,
-		"IsAdmin":  u != nil && u.RoleName == "admin",
-		"IsLead":   u != nil && u.RoleName == "lead_engineer",
-		"CanWrite": u != nil && (u.RoleName == "admin" || u.RoleName == "engineer" || u.RoleName == "lead_engineer"),
+		"Title":     title,
+		"Active":    active,
+		"User":      u,
+		"IsAdmin":   u != nil && u.RoleName == "admin",
+		"IsLead":    u != nil && u.RoleName == "lead_engineer",
+		"CanWrite":  u != nil && (u.RoleName == "admin" || u.RoleName == "engineer" || u.RoleName == "lead_engineer"),
+		"CSRFToken": s.csrfToken(c),
 	}
 	for k, v := range data {
 		base[k] = v
@@ -379,30 +432,49 @@ func (s *Server) canAccessObject(ctx context.Context, u *User, objectID int64, w
 	if write && u.RoleName == "observer" {
 		return false
 	}
+	levelCondition := ""
+	if write {
+		levelCondition = "AND a.access_level IN ('write','verify')"
+	}
 	var ok bool
-	err := s.DB.QueryRowContext(ctx, `
-WITH RECURSIVE object_ancestors(id, parent_id) AS (
-	SELECT id, parent_id FROM exploitation_objects WHERE id=$2
-	UNION ALL
-	SELECT parent.id, parent.parent_id
-	FROM exploitation_objects parent
-	JOIN object_ancestors child ON child.parent_id=parent.id
-)
-SELECT EXISTS (
-	SELECT 1
-	FROM object_ancestors oa
-	JOIN user_object_access a ON a.object_id=oa.id
-	WHERE a.user_id=$1 AND (a.expires_at IS NULL OR a.expires_at > now())
-)`, u.ID, objectID).Scan(&ok)
+	err := s.DB.QueryRowContext(ctx, fmt.Sprintf(`
+	WITH RECURSIVE object_ancestors(id, parent_id) AS (
+		SELECT id, parent_id FROM exploitation_objects WHERE id=$2
+		UNION ALL
+		SELECT parent.id, parent.parent_id
+		FROM exploitation_objects parent
+		JOIN object_ancestors child ON child.parent_id=parent.id
+	)
+	SELECT EXISTS (
+		SELECT 1
+		FROM object_ancestors oa
+		JOIN user_object_access a ON a.object_id=oa.id
+		WHERE a.user_id=$1 AND (a.expires_at IS NULL OR a.expires_at > now()) %s
+	)`, levelCondition), u.ID, objectID).Scan(&ok)
 	return err == nil && ok
 }
 
 func (s *Server) canAccessController(ctx context.Context, u *User, controllerID int64, write bool) bool {
-	var objectID int64
-	if err := s.DB.QueryRowContext(ctx, `SELECT object_id FROM controllers WHERE id=$1`, controllerID).Scan(&objectID); err != nil {
+	if u == nil {
 		return false
 	}
-	return s.canAccessObject(ctx, u, objectID, write)
+	if u.RoleName == "admin" {
+		return true
+	}
+	var objectID sql.NullInt64
+	if err := s.DB.QueryRowContext(ctx, `SELECT coalesce(object_id, archived_from_object_id) FROM controllers WHERE id=$1 AND is_deleted=false`, controllerID).Scan(&objectID); err != nil {
+		return false
+	}
+	if !objectID.Valid || objectID.Int64 <= 0 {
+		return false
+	}
+	return s.canAccessObject(ctx, u, objectID.Int64, write)
+}
+
+func (s *Server) isActiveController(ctx context.Context, controllerID int64) bool {
+	var ok bool
+	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM controllers WHERE id=$1 AND is_deleted=false AND status<>'archived' AND object_id IS NOT NULL)`, controllerID).Scan(&ok)
+	return err == nil && ok
 }
 
 func (s *Server) queryRows(ctx context.Context, q string, args ...any) ([]Row, error) {
@@ -465,13 +537,58 @@ func nullIfEmpty(v string) any {
 	return v
 }
 
+func (s *Server) isManagedStoragePath(path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	rootAbs, err := filepath.Abs(s.Cfg.UploadDir)
+	if err != nil {
+		return false
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	rootAbs = filepath.Clean(rootAbs)
+	pathAbs = filepath.Clean(pathAbs)
+	return pathAbs == rootAbs || strings.HasPrefix(pathAbs, rootAbs+string(os.PathSeparator))
+}
+
+func (s *Server) validateStoredFilePaths(files []Row) error {
+	for _, f := range files {
+		path := strings.TrimSpace(f["storage_path"])
+		if path == "" {
+			continue
+		}
+		if !s.isManagedStoragePath(path) {
+			return fmt.Errorf("обнаружен небезопасный путь к файлу в БД: %s", path)
+		}
+	}
+	return nil
+}
+
+func (s *Server) removeStoredFile(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	if !s.isManagedStoragePath(path) {
+		return fmt.Errorf("отказано в удалении файла вне каталога загрузок")
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func statusBadge(status string) string {
 	switch status {
 	case "active", "success", "ok":
 		return "ok"
 	case "error", "failed", "blocked":
 		return "err"
-	case "limited", "created", "warning":
+	case "created", "warning":
 		return "warn"
 	default:
 		return "info"
@@ -557,6 +674,50 @@ func isAllowedChildType(parentType, childType string) bool {
 	}
 }
 
+func childTypeForParentType(parentType string) string {
+	switch normalizeObjectType(parentType) {
+	case "organization":
+		return "site"
+	case "site":
+		return "stand"
+	case "stand":
+		return "cabinet"
+	default:
+		return ""
+	}
+}
+
+func normalizeControllerFormStatus(status string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "active":
+		return "active", nil
+	case "inactive":
+		return "inactive", nil
+	default:
+		return "", fmt.Errorf("некорректный статус ПЛК. Через форму разрешены только active или inactive")
+	}
+}
+
+func normalizeUserStatus(status string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "active":
+		return "active", nil
+	case "blocked":
+		return "blocked", nil
+	default:
+		return "", fmt.Errorf("некорректный статус пользователя")
+	}
+}
+
+func normalizeAccessLevel(level string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "read", "write", "verify":
+		return strings.ToLower(strings.TrimSpace(level)), nil
+	default:
+		return "", fmt.Errorf("некорректный уровень доступа")
+	}
+}
+
 func objectTypeSQL(alias string) string {
 	return fmt.Sprintf(`CASE lower(%s.type)
 		WHEN 'organization' THEN 'Организация'
@@ -638,6 +799,15 @@ func (s *Server) isCabinetObject(ctx context.Context, objectID int64) bool {
 	return normalizeObjectType(typ) == "cabinet"
 }
 
+func (s *Server) isAvailableCabinetObject(ctx context.Context, objectID int64) bool {
+	var typ string
+	var status string
+	if err := s.DB.QueryRowContext(ctx, `SELECT type, status FROM exploitation_objects WHERE id=$1`, objectID).Scan(&typ, &status); err != nil {
+		return false
+	}
+	return normalizeObjectType(typ) == "cabinet" && status != "archived" && status != "detached"
+}
+
 func (s *Server) canChangeObjectType(ctx context.Context, objectID int64) (bool, string, error) {
 	if objectID <= 0 {
 		return true, "", nil
@@ -657,7 +827,7 @@ func (s *Server) canChangeObjectType(ctx context.Context, objectID int64) (bool,
 		return false, "тип нельзя изменить: у объекта уже есть дочерние объекты. Изменение типа нарушит иерархию организация → участок → стенд → шкаф.", nil
 	}
 	var controllersCount int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM controllers WHERE object_id=$1`, objectID).Scan(&controllersCount); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM controllers WHERE object_id=$1 AND is_deleted=false AND status<>'archived'`, objectID).Scan(&controllersCount); err != nil {
 		return false, "не удалось проверить связанные ПЛК", err
 	}
 	if controllersCount > 0 {
@@ -695,8 +865,12 @@ func (s *Server) validateObjectPlacement(ctx context.Context, u *User, objectID 
 		return "", nil, fmt.Errorf("нет прав на выбранный родительский объект")
 	}
 	var parentType string
-	if err := s.DB.QueryRowContext(ctx, `SELECT type FROM exploitation_objects WHERE id=$1`, parent).Scan(&parentType); err != nil {
+	var parentStatus string
+	if err := s.DB.QueryRowContext(ctx, `SELECT type, status FROM exploitation_objects WHERE id=$1`, parent).Scan(&parentType, &parentStatus); err != nil {
 		return "", nil, fmt.Errorf("родительский объект не найден")
+	}
+	if parentStatus == "archived" || parentStatus == "detached" {
+		return "", nil, fmt.Errorf("выбранный родительский объект недоступен для добавления дочерних объектов")
 	}
 	expected := expectedParentType(typ)
 	if normalizeObjectType(parentType) != expected {
@@ -731,7 +905,7 @@ SELECT EXISTS (SELECT 1 FROM descendants WHERE id=$2)`, objectID, parent).Scan(&
 		}
 		if typ != "cabinet" {
 			var cnt int
-			_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM controllers WHERE object_id=$1`, objectID).Scan(&cnt)
+			_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM controllers WHERE object_id=$1 AND is_deleted=false AND status<>'archived'`, objectID).Scan(&cnt)
 			if cnt > 0 {
 				return "", nil, fmt.Errorf("у объекта есть ПЛК, поэтому его тип нельзя изменить на «%s»; ПЛК допускаются только у шкафа", objectTypeTitle(typ))
 			}
@@ -754,8 +928,8 @@ SELECT EXISTS (SELECT 1 FROM descendants WHERE id=$2)`, objectID, parent).Scan(&
 }
 
 func (s *Server) renderObjectForm(c *fiber.Ctx, title string, obj Row, parents []Row, action string, errText string) error {
-	canChangeType := true
-	typeLockReason := ""
+	canChangeType := obj["type_locked"] != "true"
+	typeLockReason := obj["type_lock_reason"]
 	if id, err := strconv.ParseInt(obj["id"], 10, 64); err == nil && id > 0 {
 		allowed, reason, checkErr := s.canChangeObjectType(c.Context(), id)
 		if checkErr == nil {
@@ -764,9 +938,50 @@ func (s *Server) renderObjectForm(c *fiber.Ctx, title string, obj Row, parents [
 		}
 	}
 	return s.render(c, "objects/form", title, "objects", fiber.Map{
-		"Parents": parents, "Action": action, "Object": obj, "ObjectTypes": objectTypeOptions(), "Error": errText,
-		"CanChangeType": canChangeType, "TypeLockReason": typeLockReason,
+		"Parents":          parents,
+		"Action":           action,
+		"Object":           obj,
+		"ObjectTypes":      objectTypeOptions(),
+		"Error":            errText,
+		"CanChangeType":    canChangeType,
+		"TypeLockReason":   typeLockReason,
+		"ParentLocked":     obj["parent_locked"] == "true",
+		"ParentLockReason": obj["parent_lock_reason"],
 	})
+}
+
+func (s *Server) childCreationContext(ctx context.Context, u *User, parentID int64) (Row, string, error) {
+	if parentID <= 0 {
+		return nil, "", fmt.Errorf("родительский объект не указан")
+	}
+	if !s.canAccessObject(ctx, u, parentID, true) {
+		return nil, "", fmt.Errorf("нет прав на выбранный родительский объект")
+	}
+	parent, err := s.oneRow(ctx, fmt.Sprintf(`
+SELECT o.id::text, o.name, o.type, %s AS type_title, o.status, %s AS object_path
+FROM exploitation_objects o
+LEFT JOIN exploitation_objects p ON p.id=o.parent_id
+LEFT JOIN exploitation_objects pp ON pp.id=p.parent_id
+LEFT JOIN exploitation_objects gp ON gp.id=pp.parent_id
+WHERE o.id=$1`, objectTypeSQL("o"), objectPathSQL("o")), parentID)
+	if err != nil {
+		return nil, "", fmt.Errorf("родительский объект не найден")
+	}
+	if parent["status"] == "archived" || parent["status"] == "detached" {
+		return nil, "", fmt.Errorf("нельзя создавать дочерние объекты внутри архивного или отвязанного объекта")
+	}
+	childType := childTypeForParentType(parent["type"])
+	if childType == "" {
+		return nil, "", fmt.Errorf("для объекта типа «%s» дочерние объекты не предусмотрены", objectTypeTitle(parent["type"]))
+	}
+	return parent, childType, nil
+}
+
+func (s *Server) objectCreateAction(parentID int64) string {
+	if parentID > 0 {
+		return fmt.Sprintf("/objects?parent_id=%d", parentID)
+	}
+	return "/objects"
 }
 
 func (s *Server) dashboard(c *fiber.Ctx) error {
@@ -776,16 +991,16 @@ func (s *Server) dashboard(c *fiber.Ctx) error {
 	var n int
 	_ = s.DB.QueryRowContext(c.Context(), `SELECT COUNT(*) FROM exploitation_objects o WHERE `+where, args...).Scan(&n)
 	stats["objects_count"] = strconv.Itoa(n)
-	_ = s.DB.QueryRowContext(c.Context(), `SELECT COUNT(*) FROM controllers c JOIN exploitation_objects o ON o.id=c.object_id WHERE `+where, args...).Scan(&n)
+	_ = s.DB.QueryRowContext(c.Context(), `SELECT COUNT(*) FROM controllers c LEFT JOIN exploitation_objects o ON o.id=c.object_id WHERE c.is_deleted=false AND c.status<>'archived' AND `+where, args...).Scan(&n)
 	stats["controllers_count"] = strconv.Itoa(n)
-	_ = s.DB.QueryRowContext(c.Context(), `SELECT COUNT(*) FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE `+where, args...).Scan(&n)
+	_ = s.DB.QueryRowContext(c.Context(), `SELECT COUNT(*) FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE d.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND `+where, args...).Scan(&n)
 	stats["diagnostics_count"] = strconv.Itoa(n)
-	_ = s.DB.QueryRowContext(c.Context(), `SELECT COUNT(*) FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE `+where, args...).Scan(&n)
+	_ = s.DB.QueryRowContext(c.Context(), `SELECT COUNT(*) FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND `+where, args...).Scan(&n)
 	stats["configs_count"] = strconv.Itoa(n)
 	lastDiagnostics, _ := s.queryRows(c.Context(), `
 SELECT d.id::text, to_char(d.happened_at, 'DD.MM.YYYY HH24:MI') AS happened_at, d.level, d.message, c.name AS controller_name, o.name AS object_name
 FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id
-WHERE `+where+` ORDER BY d.happened_at DESC LIMIT 6`, args...)
+WHERE d.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND `+where+` ORDER BY d.happened_at DESC LIMIT 6`, args...)
 	lastSessions, _ := s.queryRows(c.Context(), `
 SELECT s.id::text, to_char(s.started_at, 'DD.MM.YYYY HH24:MI') AS started_at, s.status, o.name AS object_name, coalesce(sc.name,'ручной импорт') AS client_name
 FROM sync_sessions s JOIN exploitation_objects o ON o.id=s.object_id LEFT JOIN sync_clients sc ON sc.id=s.sync_client_id
@@ -820,7 +1035,7 @@ SELECT o.id::text, o.name, o.type, %s AS type_title, o.location, o.status, coale
           SELECT o.id
           UNION ALL
           SELECT child.id FROM exploitation_objects child JOIN tree t ON child.parent_id=t.id
-        ) SELECT COUNT(*)::text FROM controllers c WHERE c.object_id IN (SELECT id FROM tree)) AS controllers_count,
+        ) SELECT COUNT(*)::text FROM controllers c WHERE c.object_id IN (SELECT id FROM tree) AND c.is_deleted=false AND c.status<>'archived') AS controllers_count,
        (SELECT COUNT(*)::text FROM user_object_access a WHERE a.object_id=o.id) AS users_count
 FROM exploitation_objects o
 LEFT JOIN exploitation_objects p ON p.id=o.parent_id
@@ -835,32 +1050,71 @@ WHERE `+where+fmt.Sprintf(` ORDER BY %s, object_path LIMIT $%d OFFSET $%d`, obje
 
 func (s *Server) objectsNew(c *fiber.Ctx) error {
 	u := s.mustUser(c)
+	parentID, _ := strconv.ParseInt(c.Query("parent_id"), 10, 64)
+	if parentID > 0 {
+		parent, childType, err := s.childCreationContext(c.Context(), u, parentID)
+		if err != nil {
+			return s.forbidden(c, err.Error())
+		}
+		obj := Row{
+			"status":             "active",
+			"type":               childType,
+			"parent_id":          parent["id"],
+			"type_locked":        "true",
+			"type_lock_reason":   fmt.Sprintf("Тип выбран автоматически: внутри объекта «%s» можно создать только объект типа «%s».", parent["type_title"], objectTypeTitle(childType)),
+			"parent_locked":      "true",
+			"parent_lock_reason": fmt.Sprintf("Родитель выбран из карточки объекта: %s.", parent["object_path"]),
+		}
+		return s.renderObjectForm(c, "Новый объект: "+objectTypeTitle(childType), obj, []Row{parent}, s.objectCreateAction(parentID), "")
+	}
 	parents, _ := s.objectParentOptions(c.Context(), u, 0)
 	return s.renderObjectForm(c, "Новый объект", Row{"status": "active", "type": "organization"}, parents, "/objects", "")
 }
 
 func (s *Server) objectsCreate(c *fiber.Ctx) error {
 	u := s.mustUser(c)
+	parentIDFromQuery, _ := strconv.ParseInt(c.Query("parent_id"), 10, 64)
 	parentID := nullInt(c.FormValue("parent_id"))
-	typ, normalizedParentID, err := s.validateObjectPlacement(c.Context(), u, 0, c.FormValue("type"), parentID)
+	typeValue := c.FormValue("type")
+	parents, _ := s.objectParentOptions(c.Context(), u, 0)
+	action := "/objects"
+	obj := Row{"name": c.FormValue("name"), "type": typeValue, "parent_id": c.FormValue("parent_id"), "location": c.FormValue("location"), "description": c.FormValue("description")}
+	if parentIDFromQuery > 0 {
+		parent, childType, err := s.childCreationContext(c.Context(), u, parentIDFromQuery)
+		if err != nil {
+			return s.forbidden(c, err.Error())
+		}
+		parentID = parentIDFromQuery
+		typeValue = childType
+		parents = []Row{parent}
+		action = s.objectCreateAction(parentIDFromQuery)
+		obj["type"] = childType
+		obj["parent_id"] = parent["id"]
+		obj["type_locked"] = "true"
+		obj["type_lock_reason"] = fmt.Sprintf("Тип выбран автоматически: внутри объекта «%s» можно создать только объект типа «%s».", parent["type_title"], objectTypeTitle(childType))
+		obj["parent_locked"] = "true"
+		obj["parent_lock_reason"] = fmt.Sprintf("Родитель выбран из карточки объекта: %s.", parent["object_path"])
+	}
+	status := "active"
+	typ, normalizedParentID, err := s.validateObjectPlacement(c.Context(), u, 0, typeValue, parentID)
 	if err != nil {
-		parents, _ := s.objectParentOptions(c.Context(), u, 0)
 		c.Status(http.StatusBadRequest)
-		return s.renderObjectForm(c, "Новый объект", Row{"name": c.FormValue("name"), "type": typOrOriginal(typ, c.FormValue("type")), "parent_id": c.FormValue("parent_id"), "location": c.FormValue("location"), "description": c.FormValue("description"), "status": c.FormValue("status")}, parents, "/objects", err.Error())
+		obj["type"] = typOrOriginal(typ, typeValue)
+		return s.renderObjectForm(c, "Новый объект", obj, parents, action, err.Error())
 	}
 	if typ == "organization" && u.RoleName != "admin" {
-		parents, _ := s.objectParentOptions(c.Context(), u, 0)
 		c.Status(http.StatusForbidden)
-		return s.renderObjectForm(c, "Новый объект", Row{"name": c.FormValue("name"), "type": typ, "location": c.FormValue("location"), "description": c.FormValue("description"), "status": c.FormValue("status")}, parents, "/objects", "создавать организации может только администратор")
+		obj["type"] = typ
+		return s.renderObjectForm(c, "Новый объект", obj, parents, action, "создавать организации может только администратор")
 	}
 	var id int64
 	err = s.DB.QueryRowContext(c.Context(), `
 INSERT INTO exploitation_objects (parent_id, name, type, location, description, status)
-VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, normalizedParentID, c.FormValue("name"), typ, c.FormValue("location"), c.FormValue("description"), c.FormValue("status")).Scan(&id)
+VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, normalizedParentID, strings.TrimSpace(c.FormValue("name")), typ, strings.TrimSpace(c.FormValue("location")), c.FormValue("description"), status).Scan(&id)
 	if err != nil {
 		return err
 	}
-	s.audit(c.Context(), u, "create_object", "exploitation_objects", id, "Создан объект эксплуатации", fiber.Map{"type": typ})
+	s.audit(c.Context(), u, "create_object", "exploitation_objects", id, "Создан объект эксплуатации", fiber.Map{"type": typ, "parent_id": normalizedParentID})
 	return c.Redirect(fmt.Sprintf("/objects/%d", id))
 }
 
@@ -888,7 +1142,7 @@ SELECT o.id::text, coalesce(o.parent_id::text,'') AS parent_id, o.name, o.type, 
           SELECT o.id
           UNION ALL
           SELECT child.id FROM exploitation_objects child JOIN tree t ON child.parent_id=t.id
-        ) SELECT COUNT(*)::text FROM controllers c WHERE c.object_id IN (SELECT id FROM tree)) AS controllers_count,
+        ) SELECT COUNT(*)::text FROM controllers c WHERE c.object_id IN (SELECT id FROM tree) AND c.is_deleted=false AND c.status<>'archived') AS controllers_count,
        (SELECT COUNT(*)::text FROM exploitation_objects child WHERE child.parent_id=o.id) AS children_count
 FROM exploitation_objects o
 LEFT JOIN exploitation_objects p ON p.id=o.parent_id
@@ -904,7 +1158,7 @@ SELECT child.id::text, child.name, child.type, %s AS type_title, child.location,
           SELECT child.id
           UNION ALL
           SELECT sub.id FROM exploitation_objects sub JOIN tree t ON sub.parent_id=t.id
-        ) SELECT COUNT(*)::text FROM controllers c WHERE c.object_id IN (SELECT id FROM tree)) AS controllers_count
+        ) SELECT COUNT(*)::text FROM controllers c WHERE c.object_id IN (SELECT id FROM tree) AND c.is_deleted=false AND c.status<>'archived') AS controllers_count
 FROM exploitation_objects child
 WHERE child.parent_id=$1
 ORDER BY %s, child.name`, objectTypeSQL("child"), objectTypeOrderSQL("child")), id)
@@ -922,10 +1176,21 @@ JOIN exploitation_objects cab ON cab.id=c.object_id
 LEFT JOIN exploitation_objects stand ON stand.id=cab.parent_id
 LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
 LEFT JOIN exploitation_objects org ON org.id=site.parent_id
-WHERE c.object_id IN (SELECT id FROM tree)
+WHERE c.object_id IN (SELECT id FROM tree) AND c.is_deleted=false AND c.status<>'archived'
 ORDER BY object_path, c.name`, id)
 	deleteState, _ := s.objectSafetyState(c.Context(), id)
-	return s.render(c, "objects/card", obj["name"], "objects", fiber.Map{"Object": obj, "Children": children, "Controllers": controllers, "CanAttachController": normalizeObjectType(obj["type"]) == "cabinet", "DeleteState": deleteState})
+	childType := childTypeForParentType(obj["type"])
+	canAddChild := childType != "" && obj["status"] != "archived" && obj["status"] != "detached"
+	return s.render(c, "objects/card", obj["name"], "objects", fiber.Map{
+		"CanWrite":            s.canAccessObject(c.Context(), u, id, true),
+		"Object":              obj,
+		"Children":            children,
+		"Controllers":         controllers,
+		"CanAttachController": normalizeObjectType(obj["type"]) == "cabinet" && obj["status"] != "archived" && obj["status"] != "detached",
+		"DeleteState":         deleteState,
+		"CanAddChild":         canAddChild,
+		"ChildTypeTitle":      objectTypeTitle(childType),
+	})
 }
 
 func (s *Server) objectEdit(c *fiber.Ctx) error {
@@ -956,13 +1221,15 @@ func (s *Server) objectUpdate(c *fiber.Ctx) error {
 		return s.forbidden(c, "Доступ запрещён")
 	}
 	parentID := nullInt(c.FormValue("parent_id"))
+	parents, _ := s.objectParentOptions(c.Context(), u, id)
+	formObj := Row{"id": strconv.FormatInt(id, 10), "name": c.FormValue("name"), "type": c.FormValue("type"), "parent_id": c.FormValue("parent_id"), "location": c.FormValue("location"), "description": c.FormValue("description")}
 	typ, normalizedParentID, err := s.validateObjectPlacement(c.Context(), u, id, c.FormValue("type"), parentID)
 	if err != nil {
-		parents, _ := s.objectParentOptions(c.Context(), u, id)
 		c.Status(http.StatusBadRequest)
-		return s.renderObjectForm(c, "Редактирование объекта", Row{"id": strconv.FormatInt(id, 10), "name": c.FormValue("name"), "type": typOrOriginal(typ, c.FormValue("type")), "parent_id": c.FormValue("parent_id"), "location": c.FormValue("location"), "description": c.FormValue("description"), "status": c.FormValue("status")}, parents, fmt.Sprintf("/objects/%d", id), err.Error())
+		formObj["type"] = typOrOriginal(typ, c.FormValue("type"))
+		return s.renderObjectForm(c, "Редактирование объекта", formObj, parents, fmt.Sprintf("/objects/%d", id), err.Error())
 	}
-	_, err = s.DB.ExecContext(c.Context(), `UPDATE exploitation_objects SET parent_id=$1, name=$2, type=$3, location=$4, description=$5, status=$6 WHERE id=$7`, normalizedParentID, c.FormValue("name"), typ, c.FormValue("location"), c.FormValue("description"), c.FormValue("status"), id)
+	_, err = s.DB.ExecContext(c.Context(), `UPDATE exploitation_objects SET parent_id=$1, name=$2, type=$3, location=$4, description=$5 WHERE id=$6`, normalizedParentID, strings.TrimSpace(c.FormValue("name")), typ, strings.TrimSpace(c.FormValue("location")), c.FormValue("description"), id)
 	if err != nil {
 		return err
 	}
@@ -976,7 +1243,7 @@ SELECT o.id::text,
        coalesce(o.parent_id::text,'') AS parent_id,
        o.status,
        (SELECT COUNT(*)::text FROM exploitation_objects child WHERE child.parent_id=o.id) AS children_count,
-       (SELECT COUNT(*)::text FROM controllers c WHERE c.object_id=o.id) AS direct_controllers_count,
+       (SELECT COUNT(*)::text FROM controllers c WHERE c.object_id=o.id AND c.is_deleted=false AND c.status<>'archived') AS direct_controllers_count,
        (SELECT COUNT(*)::text FROM sync_clients sc WHERE sc.object_id=o.id) AS sync_clients_count,
        (SELECT COUNT(*)::text FROM sync_sessions ss WHERE ss.object_id=o.id) AS sync_sessions_count
 FROM exploitation_objects o
@@ -1089,7 +1356,7 @@ func (s *Server) controllersList(c *fiber.Ctx) error {
 		args = append(args, "%"+q+"%")
 		where += fmt.Sprintf(" AND (c.name ILIKE $%d OR c.model ILIKE $%d OR c.serial_number ILIKE $%d OR c.ip_address::text ILIKE $%d OR o.name ILIKE $%d)", len(args), len(args), len(args), len(args), len(args))
 	}
-	total, err := s.countRows(c.Context(), `SELECT COUNT(*) FROM controllers c JOIN exploitation_objects o ON o.id=c.object_id WHERE `+where, args...)
+	total, err := s.countRows(c.Context(), `SELECT COUNT(*) FROM controllers c LEFT JOIN exploitation_objects o ON o.id=c.object_id WHERE c.is_deleted=false AND c.status<>'archived' AND `+where, args...)
 	if err != nil {
 		return err
 	}
@@ -1098,43 +1365,93 @@ func (s *Server) controllersList(c *fiber.Ctx) error {
 	rows, err := s.queryRows(c.Context(), `
 SELECT c.id::text, c.name,
        o.name AS object_name,
-       concat_ws(' / ', org.name, site.name, stand.name, o.name) AS object_path,
+       coalesce(NULLIF(concat_ws(' / ', org.name, site.name, stand.name, o.name),''),'Свободный ПЛК') AS object_path,
        coalesce(c.ip_address::text,'') AS ip_address, c.model, c.firmware_version, c.status, coalesce(to_char(c.updated_at,'DD.MM.YYYY HH24:MI'),'') AS updated_at
 FROM controllers c
-JOIN exploitation_objects o ON o.id=c.object_id
+LEFT JOIN exploitation_objects o ON o.id=c.object_id
 LEFT JOIN exploitation_objects stand ON stand.id=o.parent_id
 LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
 LEFT JOIN exploitation_objects org ON org.id=site.parent_id
-WHERE `+where+fmt.Sprintf(` ORDER BY object_path, c.name LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+WHERE c.is_deleted=false AND c.status<>'archived' AND `+where+fmt.Sprintf(` ORDER BY object_path, c.name LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
 		return err
 	}
 	return s.render(c, "controllers/list", "Контроллеры", "controllers", fiber.Map{"Rows": rows, "Query": q, "Pagination": pagination})
 }
 
+func (s *Server) controllerLockedObjectOption(ctx context.Context, u *User, objectID int64) (Row, error) {
+	if objectID <= 0 {
+		return nil, fmt.Errorf("шкаф не указан")
+	}
+	if !s.canAccessObject(ctx, u, objectID, true) {
+		return nil, fmt.Errorf("нет прав на выбранный шкаф")
+	}
+	if !s.isCabinetObject(ctx, objectID) {
+		return nil, fmt.Errorf("ПЛК можно привязать только к объекту типа «Шкаф»")
+	}
+	row, err := s.oneRow(ctx, fmt.Sprintf(`
+SELECT o.id::text, %s AS name, o.name AS short_name, o.status
+FROM exploitation_objects o
+LEFT JOIN exploitation_objects p ON p.id=o.parent_id
+LEFT JOIN exploitation_objects pp ON pp.id=p.parent_id
+LEFT JOIN exploitation_objects gp ON gp.id=pp.parent_id
+WHERE o.id=$1`, objectPathSQL("o")), objectID)
+	if err != nil {
+		return nil, fmt.Errorf("шкаф не найден")
+	}
+	if row["status"] == "archived" || row["status"] == "detached" {
+		return nil, fmt.Errorf("нельзя привязать ПЛК к архивному или отвязанному шкафу")
+	}
+	return row, nil
+}
+
 func (s *Server) controllersNew(c *fiber.Ctx) error {
 	u := s.mustUser(c)
+	objectID, _ := strconv.ParseInt(c.Query("object_id"), 10, 64)
+	controller := Row{"status": "active", "model": "LogicBox 241"}
+	action := "/controllers"
 	objects, _ := s.cabinetOptions(c.Context(), u)
-	return s.render(c, "controllers/form", "Новый контроллер", "controllers", fiber.Map{"Objects": objects, "Action": "/controllers", "Controller": Row{"status": "active", "model": "LogicBox 241"}, "OnlyCabinets": true})
+	objectLocked := false
+	objectLockReason := ""
+	if objectID > 0 {
+		lockedObject, err := s.controllerLockedObjectOption(c.Context(), u, objectID)
+		if err != nil {
+			return s.forbidden(c, err.Error())
+		}
+		objects = []Row{lockedObject}
+		controller["object_id"] = lockedObject["id"]
+		action = fmt.Sprintf("/controllers?object_id=%d", objectID)
+		objectLocked = true
+		objectLockReason = "Шкаф выбран из карточки объекта. Изменить привязку можно после создания ПЛК через редактирование."
+	}
+	return s.render(c, "controllers/form", "Новый контроллер", "controllers", fiber.Map{"Objects": objects, "Action": action, "Controller": controller, "OnlyCabinets": true, "ObjectLocked": objectLocked, "ObjectLockReason": objectLockReason})
 }
 
 func (s *Server) controllersCreate(c *fiber.Ctx) error {
 	u := s.mustUser(c)
+	lockedObjectID, _ := strconv.ParseInt(c.Query("object_id"), 10, 64)
 	objectID, _ := strconv.ParseInt(c.FormValue("object_id"), 10, 64)
+	if lockedObjectID > 0 {
+		objectID = lockedObjectID
+	}
 	if !s.canAccessObject(c.Context(), u, objectID, true) {
 		return s.forbidden(c, "Доступ запрещён")
 	}
-	if !s.isCabinetObject(c.Context(), objectID) {
+	if !s.isAvailableCabinetObject(c.Context(), objectID) {
 		return s.forbidden(c, "ПЛК можно привязать только к объекту типа «Шкаф».")
+	}
+	status, statusErr := normalizeControllerFormStatus(c.FormValue("status"))
+	if statusErr != nil {
+		return s.forbidden(c, statusErr.Error())
 	}
 	var id int64
 	err := s.DB.QueryRowContext(c.Context(), `
 INSERT INTO controllers (object_id, name, ip_address, mac_address, model, serial_number, firmware_version, inventory_number, status, description, created_by_user_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, objectID, c.FormValue("name"), nullIfEmpty(c.FormValue("ip_address")), nullIfEmpty(c.FormValue("mac_address")), c.FormValue("model"), c.FormValue("serial_number"), c.FormValue("firmware_version"), c.FormValue("inventory_number"), c.FormValue("status"), c.FormValue("description"), u.ID).Scan(&id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, objectID, strings.TrimSpace(c.FormValue("name")), nullIfEmpty(c.FormValue("ip_address")), nullIfEmpty(c.FormValue("mac_address")), strings.TrimSpace(c.FormValue("model")), strings.TrimSpace(c.FormValue("serial_number")), strings.TrimSpace(c.FormValue("firmware_version")), strings.TrimSpace(c.FormValue("inventory_number")), status, c.FormValue("description"), u.ID).Scan(&id)
 	if err != nil {
 		return err
 	}
-	s.audit(c.Context(), u, "create_controller", "controllers", id, "Создан контроллер", nil)
+	s.audit(c.Context(), u, "create_controller", "controllers", id, "Создан контроллер", fiber.Map{"object_id": objectID})
 	return c.Redirect(fmt.Sprintf("/controllers/%d", id))
 }
 
@@ -1150,22 +1467,22 @@ func (s *Server) controllerCard(c *fiber.Ctx) error {
 	ctrl, err := s.oneRow(c.Context(), `
 SELECT c.id::text, c.name, c.model, c.status, c.description, coalesce(c.ip_address::text,'') AS ip_address,
        coalesce(c.mac_address::text,'') AS mac_address, c.serial_number, c.firmware_version, c.inventory_number,
-       o.id::text AS object_id, o.name AS object_name,
-       concat_ws(' / ', org.name, site.name, stand.name, o.name) AS object_path
+       coalesce(o.id::text,'') AS object_id, coalesce(o.name,'') AS object_name,
+       coalesce(NULLIF(concat_ws(' / ', org.name, site.name, stand.name, o.name),''),'Свободный ПЛК') AS object_path
 FROM controllers c
-JOIN exploitation_objects o ON o.id=c.object_id
+LEFT JOIN exploitation_objects o ON o.id=c.object_id
 LEFT JOIN exploitation_objects stand ON stand.id=o.parent_id
 LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
 LEFT JOIN exploitation_objects org ON org.id=site.parent_id
-WHERE c.id=$1`, id)
+WHERE c.id=$1 AND c.is_deleted=false AND c.status<>'archived'`, id)
 	if err != nil {
 		return err
 	}
-	configs, _ := s.queryRows(c.Context(), `SELECT id::text, version_label, source, is_current::text, is_verified::text, to_char(captured_at,'DD.MM.YYYY HH24:MI') AS captured_at FROM configurations WHERE controller_id=$1 ORDER BY captured_at DESC LIMIT 8`, id)
-	diag, _ := s.queryRows(c.Context(), `SELECT id::text, level, event_type, message, to_char(happened_at,'DD.MM.YYYY HH24:MI') AS happened_at FROM diagnostic_records WHERE controller_id=$1 ORDER BY happened_at DESC LIMIT 8`, id)
-	files, _ := s.queryRows(c.Context(), `SELECT id::text, file_name, mime_type, size_bytes::text, to_char(created_at,'DD.MM.YYYY HH24:MI') AS created_at FROM attachments WHERE controller_id=$1 ORDER BY created_at DESC LIMIT 8`, id)
+	configs, _ := s.queryRows(c.Context(), `SELECT id::text, version_label, source, is_current::text, is_verified::text, to_char(captured_at,'DD.MM.YYYY HH24:MI') AS captured_at FROM configurations WHERE controller_id=$1 AND is_deleted=false ORDER BY captured_at DESC LIMIT 8`, id)
+	diag, _ := s.queryRows(c.Context(), `SELECT id::text, level, event_type, message, to_char(happened_at,'DD.MM.YYYY HH24:MI') AS happened_at FROM diagnostic_records WHERE controller_id=$1 AND is_deleted=false ORDER BY happened_at DESC LIMIT 8`, id)
+	files, _ := s.queryRows(c.Context(), `SELECT id::text, file_name, mime_type, size_bytes::text, to_char(created_at,'DD.MM.YYYY HH24:MI') AS created_at FROM attachments WHERE controller_id=$1 AND is_deleted=false ORDER BY created_at DESC LIMIT 8`, id)
 	deleteState, _ := s.controllerSafetyState(c.Context(), id)
-	return s.render(c, "controllers/card", ctrl["name"], "controllers", fiber.Map{"Controller": ctrl, "Configs": configs, "Diagnostics": diag, "Files": files, "DeleteState": deleteState})
+	return s.render(c, "controllers/card", ctrl["name"], "controllers", fiber.Map{"CanWrite": s.canAccessController(c.Context(), u, id, true), "Controller": ctrl, "Configs": configs, "Diagnostics": diag, "Files": files, "DeleteState": deleteState})
 }
 
 func (s *Server) controllerEdit(c *fiber.Ctx) error {
@@ -1177,7 +1494,7 @@ func (s *Server) controllerEdit(c *fiber.Ctx) error {
 	if !s.canAccessController(c.Context(), u, id, true) {
 		return s.forbidden(c, "Доступ запрещён")
 	}
-	ctrl, err := s.oneRow(c.Context(), `SELECT id::text, object_id::text, name, coalesce(ip_address::text,'') AS ip_address, coalesce(mac_address::text,'') AS mac_address, model, serial_number, firmware_version, inventory_number, status, description FROM controllers WHERE id=$1`, id)
+	ctrl, err := s.oneRow(c.Context(), `SELECT id::text, coalesce(object_id::text,'') AS object_id, name, coalesce(ip_address::text,'') AS ip_address, coalesce(mac_address::text,'') AS mac_address, model, serial_number, firmware_version, inventory_number, status, description FROM controllers WHERE id=$1 AND is_deleted=false AND status<>'archived'`, id)
 	if err != nil {
 		return err
 	}
@@ -1198,10 +1515,14 @@ func (s *Server) controllerUpdate(c *fiber.Ctx) error {
 	if !s.canAccessObject(c.Context(), u, objectID, true) {
 		return s.forbidden(c, "Доступ запрещён")
 	}
-	if !s.isCabinetObject(c.Context(), objectID) {
+	if !s.isAvailableCabinetObject(c.Context(), objectID) {
 		return s.forbidden(c, "ПЛК можно привязать только к объекту типа «Шкаф».")
 	}
-	_, err = s.DB.ExecContext(c.Context(), `UPDATE controllers SET object_id=$1, name=$2, ip_address=$3, mac_address=$4, model=$5, serial_number=$6, firmware_version=$7, inventory_number=$8, status=$9, description=$10 WHERE id=$11`, objectID, c.FormValue("name"), nullIfEmpty(c.FormValue("ip_address")), nullIfEmpty(c.FormValue("mac_address")), c.FormValue("model"), c.FormValue("serial_number"), c.FormValue("firmware_version"), c.FormValue("inventory_number"), c.FormValue("status"), c.FormValue("description"), id)
+	status, statusErr := normalizeControllerFormStatus(c.FormValue("status"))
+	if statusErr != nil {
+		return s.forbidden(c, statusErr.Error())
+	}
+	_, err = s.DB.ExecContext(c.Context(), `UPDATE controllers SET object_id=$1, name=$2, ip_address=$3, mac_address=$4, model=$5, serial_number=$6, firmware_version=$7, inventory_number=$8, status=$9, description=$10 WHERE id=$11 AND is_deleted=false AND status<>'archived'`, objectID, strings.TrimSpace(c.FormValue("name")), nullIfEmpty(c.FormValue("ip_address")), nullIfEmpty(c.FormValue("mac_address")), strings.TrimSpace(c.FormValue("model")), strings.TrimSpace(c.FormValue("serial_number")), strings.TrimSpace(c.FormValue("firmware_version")), strings.TrimSpace(c.FormValue("inventory_number")), status, c.FormValue("description"), id)
 	if err != nil {
 		return err
 	}
@@ -1212,11 +1533,11 @@ func (s *Server) controllerUpdate(c *fiber.Ctx) error {
 func (s *Server) controllerSafetyState(ctx context.Context, controllerID int64) (Row, error) {
 	row, err := s.oneRow(ctx, `
 SELECT c.id::text, c.status,
-       (SELECT COUNT(*)::text FROM configurations cfg WHERE cfg.controller_id=c.id) AS configurations_count,
-       (SELECT COUNT(*)::text FROM diagnostic_records d WHERE d.controller_id=c.id) AS diagnostics_count,
-       (SELECT COUNT(*)::text FROM attachments a WHERE a.controller_id=c.id) AS direct_files_count
+       (SELECT COUNT(*)::text FROM configurations cfg WHERE cfg.controller_id=c.id AND cfg.is_deleted=false) AS configurations_count,
+       (SELECT COUNT(*)::text FROM diagnostic_records d WHERE d.controller_id=c.id AND d.is_deleted=false) AS diagnostics_count,
+       (SELECT COUNT(*)::text FROM attachments a WHERE a.controller_id=c.id AND a.is_deleted=false) AS direct_files_count
 FROM controllers c
-WHERE c.id=$1`, controllerID)
+WHERE c.id=$1 AND c.is_deleted=false`, controllerID)
 	if err != nil {
 		return nil, err
 	}
@@ -1229,9 +1550,9 @@ WHERE c.id=$1`, controllerID)
 	row["can_archive"] = boolString(total > 0 && status != "archived")
 	row["can_delete"] = boolString(total == 0 || status == "archived")
 	if total == 0 {
-		row["delete_reason"] = "ПЛК не имеет конфигураций, диагностики и файлов, поэтому его можно удалить физически."
+		row["delete_reason"] = "ПЛК не имеет конфигураций, диагностики и файлов, поэтому его можно сразу удалить. В БД он будет скрыт флагом is_deleted."
 	} else if status == "archived" {
-		row["delete_reason"] = "ПЛК уже в архиве. При удалении будут удалены его архивные конфигурации, диагностика и файлы."
+		row["delete_reason"] = "ПЛК уже в архиве. При удалении все привязанные файлы будут удалены с диска, а сам ПЛК будет скрыт флагом is_deleted."
 	} else {
 		row["delete_reason"] = fmt.Sprintf("Удаление заблокировано: конфигурации: %d; диагностика: %d; файлы: %d. Сначала архивируйте ПЛК.", configs, diagnostics, files)
 	}
@@ -1254,12 +1575,12 @@ func (s *Server) controllerArchive(c *fiber.Ctx) error {
 	if state["can_archive"] != "true" {
 		return s.forbidden(c, "ПЛК не требует архивирования перед удалением")
 	}
-	_, err = s.DB.ExecContext(c.Context(), `UPDATE controllers SET status='archived' WHERE id=$1`, id)
+	_, err = s.DB.ExecContext(c.Context(), `UPDATE controllers SET status='archived', archived_at=now(), archived_from_object_id=coalesce(archived_from_object_id, object_id) WHERE id=$1 AND is_deleted=false`, id)
 	if err != nil {
 		return err
 	}
 	s.audit(c.Context(), u, "archive_controller", "controllers", id, "ПЛК переведён в архив перед удалением", nil)
-	return c.Redirect(fmt.Sprintf("/controllers/%d", id))
+	return c.Redirect(fmt.Sprintf("/archive/%d", id))
 }
 
 func (s *Server) controllerDelete(c *fiber.Ctx) error {
@@ -1283,21 +1604,46 @@ SELECT DISTINCT a.storage_path
 FROM attachments a
 LEFT JOIN configurations cfg ON cfg.id=a.configuration_id
 LEFT JOIN diagnostic_records d ON d.id=a.diagnostic_record_id
-WHERE a.controller_id=$1 OR cfg.controller_id=$1 OR d.controller_id=$1`, id)
+WHERE a.is_deleted=false AND (a.controller_id=$1 OR cfg.controller_id=$1 OR d.controller_id=$1)`, id)
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(c.Context(), `DELETE FROM controllers WHERE id=$1`, id)
+	if err := s.validateStoredFilePaths(files); err != nil {
+		return s.forbidden(c, err.Error())
+	}
+	tx, err := s.DB.BeginTx(c.Context(), nil)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(c.Context(), `UPDATE controllers SET is_deleted=true, deleted_at=now(), status='deleted' WHERE id=$1 AND is_deleted=false`, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(c.Context(), `UPDATE configurations SET is_deleted=true, deleted_at=now() WHERE controller_id=$1`, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(c.Context(), `UPDATE diagnostic_records SET is_deleted=true, deleted_at=now() WHERE controller_id=$1`, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(c.Context(), `UPDATE attachments SET is_deleted=true, deleted_at=now() WHERE controller_id=$1`, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(c.Context(), `UPDATE attachments SET is_deleted=true, deleted_at=now() WHERE configuration_id IN (SELECT cfg.id FROM configurations cfg WHERE cfg.controller_id=$1)`, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(c.Context(), `UPDATE attachments SET is_deleted=true, deleted_at=now() WHERE diagnostic_record_id IN (SELECT d.id FROM diagnostic_records d WHERE d.controller_id=$1)`, id); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
 		return err
 	}
 	for _, f := range files {
-		path := strings.TrimSpace(f["storage_path"])
-		if path != "" {
-			_ = os.Remove(path)
-		}
+		_ = s.removeStoredFile(f["storage_path"])
 	}
-	s.audit(c.Context(), u, "delete_controller", "controllers", id, "ПЛК удалён", nil)
+	s.audit(c.Context(), u, "soft_delete_controller", "controllers", id, "ПЛК помечен удалённым вместе с привязанными файлами", nil)
+	if state["status"] == "archived" {
+		return c.Redirect("/archive")
+	}
 	return c.Redirect("/controllers")
 }
 
@@ -1333,7 +1679,7 @@ func (s *Server) configUploadForm(c *fiber.Ctx) error {
 	if !s.canAccessController(c.Context(), u, id, true) {
 		return s.forbidden(c, "Доступ запрещён")
 	}
-	ctrl, err := s.oneRow(c.Context(), `SELECT id::text, name FROM controllers WHERE id=$1`, id)
+	ctrl, err := s.oneRow(c.Context(), `SELECT id::text, name FROM controllers WHERE id=$1 AND is_deleted=false AND status<>'archived'`, id)
 	if err != nil {
 		return err
 	}
@@ -1349,6 +1695,9 @@ func (s *Server) configUpload(c *fiber.Ctx) error {
 	if !s.canAccessController(c.Context(), u, controllerID, true) {
 		return s.forbidden(c, "Доступ запрещён")
 	}
+	if !s.isActiveController(c.Context(), controllerID) {
+		return s.forbidden(c, "Нельзя загружать данные в архивный, удалённый или свободный ПЛК")
+	}
 	fh, err := c.FormFile("file")
 	if err != nil {
 		return err
@@ -1357,20 +1706,35 @@ func (s *Server) configUpload(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).SendString(err.Error())
 	}
-	if c.FormValue("is_current") == "on" {
-		_, _ = s.DB.ExecContext(c.Context(), `UPDATE configurations SET is_current=false WHERE controller_id=$1`, controllerID)
-	}
-	var configID int64
-	err = s.DB.QueryRowContext(c.Context(), `
-INSERT INTO configurations (controller_id, uploaded_by_user_id, version_label, captured_at, source, is_current, checksum, comment)
-VALUES ($1,$2,$3,now(),'manual',$4,$5,$6) RETURNING id`, controllerID, u.ID, c.FormValue("version_label"), c.FormValue("is_current") == "on", saved.Checksum, c.FormValue("comment")).Scan(&configID)
+	tx, err := s.DB.BeginTx(c.Context(), nil)
 	if err != nil {
+		_ = s.removeStoredFile(saved.StoragePath)
 		return err
 	}
-	_, err = s.DB.ExecContext(c.Context(), `
+	defer tx.Rollback()
+	if c.FormValue("is_current") == "on" {
+		if _, err = tx.ExecContext(c.Context(), `UPDATE configurations SET is_current=false WHERE controller_id=$1 AND is_deleted=false`, controllerID); err != nil {
+			_ = s.removeStoredFile(saved.StoragePath)
+			return err
+		}
+	}
+	var configID int64
+	err = tx.QueryRowContext(c.Context(), `
+INSERT INTO configurations (controller_id, uploaded_by_user_id, version_label, captured_at, source, is_current, checksum, comment)
+VALUES ($1,$2,$3,now(),'manual',$4,$5,$6) RETURNING id`, controllerID, u.ID, strings.TrimSpace(c.FormValue("version_label")), c.FormValue("is_current") == "on", saved.Checksum, c.FormValue("comment")).Scan(&configID)
+	if err != nil {
+		_ = s.removeStoredFile(saved.StoragePath)
+		return err
+	}
+	_, err = tx.ExecContext(c.Context(), `
 INSERT INTO attachments (controller_id, configuration_id, uploaded_by_user_id, file_name, mime_type, size_bytes, storage_path, checksum, description)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, controllerID, configID, u.ID, saved.OriginalName, saved.MimeType, saved.SizeBytes, saved.StoragePath, saved.Checksum, "Файл конфигурации")
 	if err != nil {
+		_ = s.removeStoredFile(saved.StoragePath)
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		_ = s.removeStoredFile(saved.StoragePath)
 		return err
 	}
 	s.audit(c.Context(), u, "upload_configuration", "configurations", configID, "Загружена конфигурация", fiber.Map{"file": saved.OriginalName})
@@ -1380,7 +1744,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, controllerID, configID, u.ID, saved.Origin
 func (s *Server) configurationsList(c *fiber.Ctx) error {
 	u := s.mustUser(c)
 	where, args := s.accessibleObjectWhere(u, "o")
-	total, err := s.countRows(c.Context(), `SELECT COUNT(*) FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE `+where, args...)
+	total, err := s.countRows(c.Context(), `SELECT COUNT(*) FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND `+where, args...)
 	if err != nil {
 		return err
 	}
@@ -1392,7 +1756,7 @@ FROM configurations cfg
 JOIN controllers c ON c.id=cfg.controller_id
 JOIN exploitation_objects o ON o.id=c.object_id
 LEFT JOIN users up ON up.id=cfg.uploaded_by_user_id
-WHERE `+where+fmt.Sprintf(` ORDER BY cfg.captured_at DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+WHERE cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND `+where+fmt.Sprintf(` ORDER BY cfg.captured_at DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
 		return err
 	}
@@ -1406,22 +1770,35 @@ func (s *Server) configurationCard(c *fiber.Ctx) error {
 	}
 	u := s.mustUser(c)
 	row, err := s.oneRow(c.Context(), `
-SELECT cfg.id::text, cfg.controller_id::text, cfg.version_label, cfg.source, cfg.is_current::text, cfg.is_verified::text, cfg.comment, cfg.checksum, to_char(cfg.captured_at,'DD.MM.YYYY HH24:MI') AS captured_at, c.name AS controller_name, o.id::text AS object_id, o.name AS object_name, coalesce(up.full_name,'') AS uploaded_by, coalesce(ver.full_name,'') AS verified_by
+SELECT cfg.id::text, cfg.controller_id::text, cfg.version_label, cfg.source, cfg.is_current::text, cfg.is_verified::text, cfg.comment, cfg.checksum,
+       to_char(cfg.captured_at,'DD.MM.YYYY HH24:MI') AS captured_at,
+       c.name AS controller_name, c.status AS controller_status,
+       coalesce(o.id::text,'') AS object_id,
+       coalesce(NULLIF(concat_ws(' / ', org.name, site.name, stand.name, o.name),''),'Исходный шкаф удалён') AS object_name,
+       coalesce(up.full_name,'') AS uploaded_by, coalesce(ver.full_name,'') AS verified_by
 FROM configurations cfg
 JOIN controllers c ON c.id=cfg.controller_id
-JOIN exploitation_objects o ON o.id=c.object_id
+LEFT JOIN exploitation_objects o ON o.id=coalesce(c.object_id, c.archived_from_object_id)
+LEFT JOIN exploitation_objects stand ON stand.id=o.parent_id
+LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
+LEFT JOIN exploitation_objects org ON org.id=site.parent_id
 LEFT JOIN users up ON up.id=cfg.uploaded_by_user_id
 LEFT JOIN users ver ON ver.id=cfg.verified_by_user_id
-WHERE cfg.id=$1`, id)
+WHERE cfg.id=$1 AND cfg.is_deleted=false AND c.is_deleted=false`, id)
 	if err != nil {
 		return err
 	}
-	objectID, _ := strconv.ParseInt(row["object_id"], 10, 64)
-	if !s.canAccessObject(c.Context(), u, objectID, false) {
+	controllerID, _ := strconv.ParseInt(row["controller_id"], 10, 64)
+	if !s.canAccessController(c.Context(), u, controllerID, false) {
 		return s.forbidden(c, "Доступ запрещён")
 	}
-	files, _ := s.queryRows(c.Context(), `SELECT id::text, file_name, mime_type, size_bytes::text, to_char(created_at,'DD.MM.YYYY HH24:MI') AS created_at FROM attachments WHERE configuration_id=$1`, id)
-	return s.render(c, "configurations/card", "Конфигурация", "configurations", fiber.Map{"Config": row, "Files": files})
+	files, _ := s.queryRows(c.Context(), `SELECT id::text, file_name, mime_type, size_bytes::text, to_char(created_at,'DD.MM.YYYY HH24:MI') AS created_at FROM attachments WHERE configuration_id=$1 AND is_deleted=false ORDER BY created_at DESC, id DESC`, id)
+	isArchived := row["controller_status"] == "archived"
+	active := "configurations"
+	if isArchived {
+		active = "archive"
+	}
+	return s.render(c, "configurations/card", "Конфигурация", active, fiber.Map{"CanWrite": s.canAccessController(c.Context(), u, controllerID, true), "Config": row, "Files": files, "IsArchived": isArchived})
 }
 
 func (s *Server) configurationAccessInfo(ctx context.Context, configID int64) (int64, int64, bool, error) {
@@ -1432,7 +1809,7 @@ func (s *Server) configurationAccessInfo(ctx context.Context, configID int64) (i
 SELECT cfg.controller_id, c.object_id, cfg.is_verified
 FROM configurations cfg
 JOIN controllers c ON c.id=cfg.controller_id
-WHERE cfg.id=$1`, configID).Scan(&controllerID, &objectID, &isVerified)
+WHERE cfg.id=$1 AND cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived'`, configID).Scan(&controllerID, &objectID, &isVerified)
 	return controllerID, objectID, isVerified, err
 }
 
@@ -1454,10 +1831,10 @@ func (s *Server) configurationSetCurrent(c *fiber.Ctx) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(c.Context(), `UPDATE configurations SET is_current=false WHERE controller_id=$1`, controllerID); err != nil {
+	if _, err = tx.ExecContext(c.Context(), `UPDATE configurations SET is_current=false WHERE controller_id=$1 AND is_deleted=false`, controllerID); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(c.Context(), `UPDATE configurations SET is_current=true WHERE id=$1`, id); err != nil {
+	if _, err = tx.ExecContext(c.Context(), `UPDATE configurations SET is_current=true WHERE id=$1 AND is_deleted=false`, id); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -1483,26 +1860,29 @@ func (s *Server) configurationDelete(c *fiber.Ctx) error {
 	if isVerified && !(u.RoleName == "admin" || u.RoleName == "lead_engineer") {
 		return s.forbidden(c, "Подтверждённую конфигурацию может удалить только ведущий инженер или администратор")
 	}
-	files, err := s.queryRows(c.Context(), `SELECT storage_path FROM attachments WHERE configuration_id=$1`, id)
+	files, err := s.queryRows(c.Context(), `SELECT storage_path FROM attachments WHERE configuration_id=$1 AND is_deleted=false`, id)
 	if err != nil {
 		return err
+	}
+	if err := s.validateStoredFilePaths(files); err != nil {
+		return s.forbidden(c, err.Error())
 	}
 	tx, err := s.DB.BeginTx(c.Context(), nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(c.Context(), `DELETE FROM configurations WHERE id=$1`, id); err != nil {
+	if _, err = tx.ExecContext(c.Context(), `UPDATE configurations SET is_deleted=true, deleted_at=now() WHERE id=$1`, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(c.Context(), `UPDATE attachments SET is_deleted=true, deleted_at=now() WHERE configuration_id=$1`, id); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
 	for _, f := range files {
-		path := strings.TrimSpace(f["storage_path"])
-		if path != "" {
-			_ = os.Remove(path)
-		}
+		_ = s.removeStoredFile(f["storage_path"])
 	}
 	s.audit(c.Context(), u, "delete_configuration", "configurations", id, "Конфигурация удалена", fiber.Map{"controller_id": controllerID})
 	return c.Redirect(fmt.Sprintf("/controllers/%d", controllerID))
@@ -1517,7 +1897,7 @@ func (s *Server) configurationVerify(c *fiber.Ctx) error {
 	if !(u.RoleName == "admin" || u.RoleName == "lead_engineer") {
 		return s.forbidden(c, "Подтверждать конфигурации может только ведущий инженер или администратор")
 	}
-	row, err := s.oneRow(c.Context(), `SELECT c.object_id::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id WHERE cfg.id=$1`, id)
+	row, err := s.oneRow(c.Context(), `SELECT c.object_id::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id WHERE cfg.id=$1 AND cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived'`, id)
 	if err != nil {
 		return err
 	}
@@ -1542,7 +1922,7 @@ func (s *Server) configurationUnverify(c *fiber.Ctx) error {
 	if !(u.RoleName == "admin" || u.RoleName == "lead_engineer") {
 		return s.forbidden(c, "Снимать подтверждение конфигурации может только ведущий инженер или администратор")
 	}
-	row, err := s.oneRow(c.Context(), `SELECT c.object_id::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id WHERE cfg.id=$1`, id)
+	row, err := s.oneRow(c.Context(), `SELECT c.object_id::text FROM configurations cfg JOIN controllers c ON c.id=cfg.controller_id WHERE cfg.id=$1 AND cfg.is_deleted=false AND c.is_deleted=false AND c.status<>'archived'`, id)
 	if err != nil {
 		return err
 	}
@@ -1571,7 +1951,7 @@ func (s *Server) diagnosticsList(c *fiber.Ctx) error {
 		args = append(args, "%"+q+"%")
 		where += fmt.Sprintf(" AND (d.message ILIKE $%d OR d.event_type ILIKE $%d OR d.code ILIKE $%d)", len(args), len(args), len(args))
 	}
-	total, err := s.countRows(c.Context(), `SELECT COUNT(*) FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE `+where, args...)
+	total, err := s.countRows(c.Context(), `SELECT COUNT(*) FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id WHERE d.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND `+where, args...)
 	if err != nil {
 		return err
 	}
@@ -1580,7 +1960,7 @@ func (s *Server) diagnosticsList(c *fiber.Ctx) error {
 	rows, err := s.queryRows(c.Context(), `
 SELECT d.id::text, to_char(d.happened_at,'DD.MM.YYYY HH24:MI') AS happened_at, d.level, d.event_type, d.code, d.message, c.name AS controller_name, o.name AS object_name
 FROM diagnostic_records d JOIN controllers c ON c.id=d.controller_id JOIN exploitation_objects o ON o.id=c.object_id
-WHERE `+where+fmt.Sprintf(` ORDER BY d.happened_at DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+WHERE d.is_deleted=false AND c.is_deleted=false AND c.status<>'archived' AND `+where+fmt.Sprintf(` ORDER BY d.happened_at DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
 		return err
 	}
@@ -1590,56 +1970,18 @@ WHERE `+where+fmt.Sprintf(` ORDER BY d.happened_at DESC LIMIT $%d OFFSET $%d`, l
 func (s *Server) archiveList(c *fiber.Ctx) error {
 	u := s.mustUser(c)
 	where, args := s.accessibleObjectWhere(u, "o")
-
-	sourceExpr := `CASE
-		WHEN a.configuration_id IS NOT NULL THEN 'configuration'
-		WHEN a.diagnostic_record_id IS NOT NULL THEN 'diagnostic'
-		WHEN a.sync_session_id IS NOT NULL THEN 'sync'
-		WHEN a.controller_id IS NOT NULL THEN 'controller'
-		ELSE 'file'
-	END`
-
-	source := strings.TrimSpace(c.Query("source"))
-	if source != "" {
-		switch source {
-		case "controller", "configuration", "diagnostic", "sync":
-			args = append(args, source)
-			where += fmt.Sprintf(" AND "+sourceExpr+"=$%d", len(args))
-		default:
-			source = ""
-		}
-	}
-
 	q := strings.TrimSpace(c.Query("q"))
 	if q != "" {
 		args = append(args, "%"+q+"%")
-		where += fmt.Sprintf(` AND (
-			a.file_name ILIKE $%d OR
-			a.description ILIKE $%d OR
-			coalesce(ctrl.name,'') ILIKE $%d OR
-			coalesce(o.name,'') ILIKE $%d OR
-			coalesce(cfg.version_label,'') ILIKE $%d OR
-			coalesce(dr.message,'') ILIKE $%d OR
-			coalesce(ss.id::text,'') ILIKE $%d
-		)`, len(args), len(args), len(args), len(args), len(args), len(args), len(args))
+		where += fmt.Sprintf(" AND (c.name ILIKE $%d OR c.model ILIKE $%d OR coalesce(c.serial_number,'') ILIKE $%d OR coalesce(o.name,'') ILIKE $%d)", len(args), len(args), len(args), len(args))
 	}
-
 	baseFrom := `
-FROM attachments a
-LEFT JOIN controllers direct_ctrl ON direct_ctrl.id=a.controller_id
-LEFT JOIN configurations cfg ON cfg.id=a.configuration_id
-LEFT JOIN controllers cfg_ctrl ON cfg_ctrl.id=cfg.controller_id
-LEFT JOIN diagnostic_records dr ON dr.id=a.diagnostic_record_id
-LEFT JOIN controllers diag_ctrl ON diag_ctrl.id=dr.controller_id
-LEFT JOIN sync_sessions ss ON ss.id=a.sync_session_id
-LEFT JOIN controllers ctrl ON ctrl.id=coalesce(direct_ctrl.id, cfg_ctrl.id, diag_ctrl.id)
-LEFT JOIN exploitation_objects o ON o.id=coalesce(direct_ctrl.object_id, cfg_ctrl.object_id, diag_ctrl.object_id, ss.object_id)
-LEFT JOIN exploitation_objects p ON p.id=o.parent_id
-LEFT JOIN exploitation_objects pp ON pp.id=p.parent_id
-LEFT JOIN exploitation_objects gp ON gp.id=pp.parent_id
-LEFT JOIN users uploader ON uploader.id=a.uploaded_by_user_id
-WHERE ` + where
-
+FROM controllers c
+LEFT JOIN exploitation_objects o ON o.id=coalesce(c.object_id, c.archived_from_object_id)
+LEFT JOIN exploitation_objects stand ON stand.id=o.parent_id
+LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
+LEFT JOIN exploitation_objects org ON org.id=site.parent_id
+WHERE c.status='archived' AND c.is_deleted=false AND ` + where
 	total, err := s.countRows(c.Context(), `SELECT COUNT(*) `+baseFrom, args...)
 	if err != nil {
 		return err
@@ -1647,42 +1989,135 @@ WHERE ` + where
 	limit, offset, pagination := s.paginate(c, total, 10)
 	args = append(args, limit, offset)
 	rows, err := s.queryRows(c.Context(), `
-SELECT a.id::text,
-       a.file_name,
-       a.mime_type,
-       a.size_bytes::text,
-       a.description,
-       a.checksum,
-       to_char(a.created_at,'DD.MM.YYYY HH24:MI') AS created_at,
-       coalesce(uploader.full_name,'') AS uploaded_by,
-       coalesce(ctrl.name,'') AS controller_name,
-       coalesce(o.name,'') AS object_name,
-       coalesce(NULLIF(concat_ws(' / ', gp.name, pp.name, p.name, o.name),''),'Без объекта') AS object_path,
-       `+sourceExpr+` AS source,
-       CASE
-           WHEN a.configuration_id IS NOT NULL THEN 'Конфигурация'
-           WHEN a.diagnostic_record_id IS NOT NULL THEN 'Диагностика'
-           WHEN a.sync_session_id IS NOT NULL THEN 'Синхронизация'
-           WHEN a.controller_id IS NOT NULL THEN 'ПЛК'
-           ELSE 'Файл'
-       END AS source_title,
-       CASE
-           WHEN a.configuration_id IS NOT NULL THEN coalesce(cfg.version_label,'Конфигурация')
-           WHEN a.diagnostic_record_id IS NOT NULL THEN coalesce(nullif(dr.event_type,''),'Диагностическая запись')
-           WHEN a.sync_session_id IS NOT NULL THEN coalesce('Сессия #' || ss.id::text,'Сессия синхронизации')
-           WHEN a.controller_id IS NOT NULL THEN coalesce(ctrl.name,'ПЛК')
-           ELSE 'Файл'
-       END AS source_label
-`+baseFrom+fmt.Sprintf(` ORDER BY a.created_at DESC, a.id DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+SELECT c.id::text,
+       c.name,
+       c.model,
+       c.status,
+       coalesce(c.ip_address::text,'') AS ip_address,
+       coalesce(to_char(c.archived_at,'DD.MM.YYYY HH24:MI'),'') AS archived_at,
+       coalesce(NULLIF(concat_ws(' / ', org.name, site.name, stand.name, o.name),''),'Свободный ПЛК: исходный шкаф удалён') AS object_path,
+       (SELECT COUNT(*)::text FROM configurations cfg WHERE cfg.controller_id=c.id AND cfg.is_deleted=false) AS configurations_count,
+       (SELECT COUNT(*)::text FROM diagnostic_records d WHERE d.controller_id=c.id AND d.is_deleted=false) AS diagnostics_count,
+       (SELECT COUNT(*)::text FROM attachments a WHERE a.controller_id=c.id AND a.is_deleted=false) AS direct_files_count,
+       (SELECT COUNT(*)::text FROM attachments a JOIN configurations cfg ON cfg.id=a.configuration_id WHERE cfg.controller_id=c.id AND a.is_deleted=false AND cfg.is_deleted=false) AS configuration_files_count,
+       (SELECT COUNT(*)::text FROM attachments a JOIN diagnostic_records d ON d.id=a.diagnostic_record_id WHERE d.controller_id=c.id AND a.is_deleted=false AND d.is_deleted=false) AS diagnostic_files_count
+`+baseFrom+fmt.Sprintf(` ORDER BY c.archived_at DESC NULLS LAST, c.updated_at DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
 		return err
 	}
-	return s.render(c, "archive/list", "Архив файлов", "archive", fiber.Map{
+	for _, r := range rows {
+		r["files_count"] = strconv.Itoa(atoiDefault(r["direct_files_count"]) + atoiDefault(r["configuration_files_count"]) + atoiDefault(r["diagnostic_files_count"]))
+	}
+	return s.render(c, "archive/list", "Архив ПЛК", "archive", fiber.Map{
 		"Rows":       rows,
 		"Query":      q,
-		"Source":     source,
 		"Pagination": pagination,
 	})
+}
+
+func (s *Server) archiveControllerCard(c *fiber.Ctx) error {
+	id, err := parseID(c, "id")
+	if err != nil {
+		return err
+	}
+	u := s.mustUser(c)
+	if !s.canAccessController(c.Context(), u, id, false) {
+		return s.forbidden(c, "Доступ запрещён")
+	}
+	ctrl, err := s.oneRow(c.Context(), `
+SELECT c.id::text, c.name, c.model, c.status, c.description, coalesce(c.ip_address::text,'') AS ip_address,
+       coalesce(c.mac_address::text,'') AS mac_address, c.serial_number, c.firmware_version, c.inventory_number,
+       coalesce(c.object_id::text,'') AS object_id,
+       coalesce(c.archived_from_object_id::text,'') AS archived_from_object_id,
+       coalesce(to_char(c.archived_at,'DD.MM.YYYY HH24:MI'),'') AS archived_at,
+       coalesce(NULLIF(concat_ws(' / ', org.name, site.name, stand.name, o.name),''),'Свободный ПЛК: исходный шкаф удалён') AS object_path
+FROM controllers c
+LEFT JOIN exploitation_objects o ON o.id=coalesce(c.object_id, c.archived_from_object_id)
+LEFT JOIN exploitation_objects stand ON stand.id=o.parent_id
+LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
+LEFT JOIN exploitation_objects org ON org.id=site.parent_id
+WHERE c.id=$1 AND c.status='archived' AND c.is_deleted=false`, id)
+	if err != nil {
+		return err
+	}
+	configs, _ := s.queryRows(c.Context(), `SELECT id::text, version_label, source, is_current::text, is_verified::text, to_char(captured_at,'DD.MM.YYYY HH24:MI') AS captured_at FROM configurations WHERE controller_id=$1 AND is_deleted=false ORDER BY captured_at DESC`, id)
+	diag, _ := s.queryRows(c.Context(), `SELECT id::text, level, event_type, message, to_char(happened_at,'DD.MM.YYYY HH24:MI') AS happened_at FROM diagnostic_records WHERE controller_id=$1 AND is_deleted=false ORDER BY happened_at DESC LIMIT 20`, id)
+	files, _ := s.queryRows(c.Context(), `
+SELECT a.id::text, a.file_name, a.mime_type, a.size_bytes::text, a.description, a.checksum, to_char(a.created_at,'DD.MM.YYYY HH24:MI') AS created_at,
+       CASE WHEN a.configuration_id IS NOT NULL THEN 'Конфигурация' WHEN a.diagnostic_record_id IS NOT NULL THEN 'Диагностика' ELSE 'ПЛК' END AS source_title
+FROM attachments a
+LEFT JOIN configurations cfg ON cfg.id=a.configuration_id AND cfg.is_deleted=false
+LEFT JOIN diagnostic_records d ON d.id=a.diagnostic_record_id AND d.is_deleted=false
+WHERE a.is_deleted=false AND (a.controller_id=$1 OR cfg.controller_id=$1 OR d.controller_id=$1)
+ORDER BY a.created_at DESC, a.id DESC`, id)
+	canRestore := false
+	if oid, err := strconv.ParseInt(ctrl["archived_from_object_id"], 10, 64); err == nil && oid > 0 {
+		canRestore = s.canAccessObject(c.Context(), u, oid, true) && s.isAvailableCabinetObject(c.Context(), oid)
+	}
+	return s.render(c, "archive/card", ctrl["name"], "archive", fiber.Map{"Controller": ctrl, "Configs": configs, "Diagnostics": diag, "Files": files, "CanRestore": canRestore})
+}
+
+func (s *Server) controllerUnarchive(c *fiber.Ctx) error {
+	id, err := parseID(c, "id")
+	if err != nil {
+		return err
+	}
+	u := s.mustUser(c)
+	if !s.canAccessController(c.Context(), u, id, true) {
+		return s.forbidden(c, "Доступ запрещён")
+	}
+	row, err := s.oneRow(c.Context(), `SELECT coalesce(archived_from_object_id::text,'') AS archived_from_object_id FROM controllers WHERE id=$1 AND status='archived' AND is_deleted=false`, id)
+	if err != nil {
+		return err
+	}
+	var restoreID any = nil
+	if oid, err := strconv.ParseInt(row["archived_from_object_id"], 10, 64); err == nil && oid > 0 && s.canAccessObject(c.Context(), u, oid, true) && s.isAvailableCabinetObject(c.Context(), oid) {
+		restoreID = oid
+	}
+	_, err = s.DB.ExecContext(c.Context(), `UPDATE controllers SET status=CASE WHEN $1::bigint IS NULL THEN 'free' ELSE 'active' END, object_id=$1, archived_at=NULL WHERE id=$2 AND status='archived' AND is_deleted=false`, restoreID, id)
+	if err != nil {
+		return err
+	}
+	s.audit(c.Context(), u, "unarchive_controller", "controllers", id, "ПЛК восстановлен из архива", fiber.Map{"restored_object_id": restoreID})
+	if restoreID == nil {
+		return c.Redirect("/archive")
+	}
+	return c.Redirect(fmt.Sprintf("/controllers/%d", id))
+}
+
+func (s *Server) archiveAttachmentDelete(c *fiber.Ctx) error {
+	id, err := parseID(c, "id")
+	if err != nil {
+		return err
+	}
+	u := s.mustUser(c)
+	row, err := s.oneRow(c.Context(), `
+SELECT a.storage_path, coalesce(ctrl.id::text,'') AS controller_id
+FROM attachments a
+LEFT JOIN controllers direct_ctrl ON direct_ctrl.id=a.controller_id
+LEFT JOIN configurations cfg ON cfg.id=a.configuration_id
+LEFT JOIN controllers cfg_ctrl ON cfg_ctrl.id=cfg.controller_id
+LEFT JOIN diagnostic_records d ON d.id=a.diagnostic_record_id
+LEFT JOIN controllers diag_ctrl ON diag_ctrl.id=d.controller_id
+LEFT JOIN controllers ctrl ON ctrl.id=coalesce(direct_ctrl.id, cfg_ctrl.id, diag_ctrl.id)
+WHERE a.id=$1 AND a.is_deleted=false AND ctrl.status='archived' AND ctrl.is_deleted=false`, id)
+	if err != nil {
+		return err
+	}
+	controllerID, _ := strconv.ParseInt(row["controller_id"], 10, 64)
+	if !s.canAccessController(c.Context(), u, controllerID, true) {
+		return s.forbidden(c, "Доступ запрещён")
+	}
+	if err := s.validateStoredFilePaths([]Row{{"storage_path": row["storage_path"]}}); err != nil {
+		return s.forbidden(c, err.Error())
+	}
+	_, err = s.DB.ExecContext(c.Context(), `UPDATE attachments SET is_deleted=true, deleted_at=now() WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	_ = s.removeStoredFile(row["storage_path"])
+	s.audit(c.Context(), u, "delete_archived_file", "attachments", id, "Удалён файл архивного ПЛК", fiber.Map{"controller_id": controllerID})
+	return c.Redirect(fmt.Sprintf("/archive/%d", controllerID))
 }
 
 func (s *Server) attachmentsList(c *fiber.Ctx) error {
@@ -1698,7 +2133,7 @@ LEFT JOIN controllers ccfg ON ccfg.id=cfg.controller_id
 LEFT JOIN controllers cdiag ON cdiag.id=d.controller_id
 LEFT JOIN exploitation_objects o ON o.id=coalesce(c.object_id, ccfg.object_id, cdiag.object_id, s.object_id)
 LEFT JOIN users u ON u.id=a.uploaded_by_user_id
-WHERE ` + where
+WHERE a.is_deleted=false AND coalesce(c.status, ccfg.status, cdiag.status, '')<>'archived' AND coalesce(c.is_deleted, ccfg.is_deleted, cdiag.is_deleted, false)=false AND ` + where
 	total, err := s.countRows(c.Context(), `SELECT COUNT(*) `+baseFrom, args...)
 	if err != nil {
 		return err
@@ -1722,6 +2157,9 @@ func (s *Server) attachmentUpload(c *fiber.Ctx) error {
 	if !s.canAccessController(c.Context(), u, controllerID, true) {
 		return s.forbidden(c, "Доступ запрещён")
 	}
+	if !s.isActiveController(c.Context(), controllerID) {
+		return s.forbidden(c, "Нельзя загружать данные в архивный, удалённый или свободный ПЛК")
+	}
 	fh, err := c.FormFile("file")
 	if err != nil {
 		return err
@@ -1733,6 +2171,7 @@ func (s *Server) attachmentUpload(c *fiber.Ctx) error {
 	var id int64
 	err = s.DB.QueryRowContext(c.Context(), `INSERT INTO attachments (controller_id, uploaded_by_user_id, file_name, mime_type, size_bytes, storage_path, checksum, description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, controllerID, u.ID, saved.OriginalName, saved.MimeType, saved.SizeBytes, saved.StoragePath, saved.Checksum, c.FormValue("description")).Scan(&id)
 	if err != nil {
+		_ = s.removeStoredFile(saved.StoragePath)
 		return err
 	}
 	s.audit(c.Context(), u, "upload_file", "attachments", id, "Загружен файл-вложение", fiber.Map{"file": saved.OriginalName})
@@ -1746,22 +2185,35 @@ func (s *Server) attachmentDownload(c *fiber.Ctx) error {
 	}
 	u := s.mustUser(c)
 	row, err := s.oneRow(c.Context(), `
-SELECT a.file_name, a.storage_path, coalesce(o.id::text,'') AS object_id
+SELECT a.file_name, a.storage_path,
+       coalesce(o.id::text,'') AS object_id,
+       coalesce(ctrl.id::text,'') AS controller_id
 FROM attachments a
-LEFT JOIN controllers c ON c.id=a.controller_id
+LEFT JOIN controllers direct_ctrl ON direct_ctrl.id=a.controller_id
 LEFT JOIN configurations cfg ON cfg.id=a.configuration_id
+LEFT JOIN controllers cfg_ctrl ON cfg_ctrl.id=cfg.controller_id
 LEFT JOIN diagnostic_records d ON d.id=a.diagnostic_record_id
+LEFT JOIN controllers diag_ctrl ON diag_ctrl.id=d.controller_id
 LEFT JOIN sync_sessions ss ON ss.id=a.sync_session_id
-LEFT JOIN controllers ccfg ON ccfg.id=cfg.controller_id
-LEFT JOIN controllers cdiag ON cdiag.id=d.controller_id
-LEFT JOIN exploitation_objects o ON o.id=coalesce(c.object_id, ccfg.object_id, cdiag.object_id, ss.object_id)
-WHERE a.id=$1`, id)
+LEFT JOIN controllers ctrl ON ctrl.id=coalesce(direct_ctrl.id, cfg_ctrl.id, diag_ctrl.id)
+LEFT JOIN exploitation_objects o ON o.id=coalesce(ctrl.object_id, ctrl.archived_from_object_id, ss.object_id)
+WHERE a.id=$1 AND a.is_deleted=false`, id)
 	if err != nil {
 		return err
 	}
-	objectID, _ := strconv.ParseInt(row["object_id"], 10, 64)
-	if objectID > 0 && !s.canAccessObject(c.Context(), u, objectID, false) {
-		return s.forbidden(c, "Доступ запрещён")
+	controllerID, _ := strconv.ParseInt(row["controller_id"], 10, 64)
+	if controllerID > 0 {
+		if !s.canAccessController(c.Context(), u, controllerID, false) {
+			return s.forbidden(c, "Доступ запрещён")
+		}
+	} else {
+		objectID, _ := strconv.ParseInt(row["object_id"], 10, 64)
+		if objectID > 0 && !s.canAccessObject(c.Context(), u, objectID, false) {
+			return s.forbidden(c, "Доступ запрещён")
+		}
+	}
+	if !s.isManagedStoragePath(row["storage_path"]) {
+		return s.forbidden(c, "Файл имеет небезопасный путь хранения")
 	}
 	return c.Download(row["storage_path"], row["file_name"])
 }
@@ -1776,7 +2228,7 @@ JOIN exploitation_objects o ON o.id=c.object_id
 LEFT JOIN exploitation_objects stand ON stand.id=o.parent_id
 LEFT JOIN exploitation_objects site ON site.id=stand.parent_id
 LEFT JOIN exploitation_objects org ON org.id=site.parent_id
-WHERE `+where+` ORDER BY name`, args...)
+WHERE c.is_deleted=false AND c.status<>'archived' AND `+where+` ORDER BY name`, args...)
 }
 
 func (s *Server) syncSessionsList(c *fiber.Ctx) error {
@@ -1842,9 +2294,13 @@ func (s *Server) adminUserNew(c *fiber.Ctx) error {
 
 func (s *Server) adminUserCreate(c *fiber.Ctx) error {
 	u := s.mustUser(c)
+	status, statusErr := normalizeUserStatus(c.FormValue("status"))
+	if statusErr != nil {
+		return s.forbidden(c, statusErr.Error())
+	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte(c.FormValue("password")), bcrypt.DefaultCost)
 	var id int64
-	err := s.DB.QueryRowContext(c.Context(), `INSERT INTO users (role_id, full_name, login, email, password_hash, status) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, c.FormValue("role_id"), c.FormValue("full_name"), c.FormValue("login"), c.FormValue("email"), string(hash), c.FormValue("status")).Scan(&id)
+	err := s.DB.QueryRowContext(c.Context(), `INSERT INTO users (role_id, full_name, login, email, password_hash, status) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, c.FormValue("role_id"), strings.TrimSpace(c.FormValue("full_name")), strings.TrimSpace(c.FormValue("login")), strings.TrimSpace(c.FormValue("email")), string(hash), status).Scan(&id)
 	if err != nil {
 		return err
 	}
@@ -1877,12 +2333,16 @@ func (s *Server) adminUserUpdate(c *fiber.Ctx) error {
 		return err
 	}
 	u := s.mustUser(c)
+	status, statusErr := normalizeUserStatus(c.FormValue("status"))
+	if statusErr != nil {
+		return s.forbidden(c, statusErr.Error())
+	}
 	password := strings.TrimSpace(c.FormValue("password"))
 	if password != "" {
 		hash, _ := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-		_, err = s.DB.ExecContext(c.Context(), `UPDATE users SET role_id=$1, full_name=$2, login=$3, email=$4, password_hash=$5, status=$6 WHERE id=$7`, c.FormValue("role_id"), c.FormValue("full_name"), c.FormValue("login"), c.FormValue("email"), string(hash), c.FormValue("status"), id)
+		_, err = s.DB.ExecContext(c.Context(), `UPDATE users SET role_id=$1, full_name=$2, login=$3, email=$4, password_hash=$5, status=$6 WHERE id=$7`, c.FormValue("role_id"), strings.TrimSpace(c.FormValue("full_name")), strings.TrimSpace(c.FormValue("login")), strings.TrimSpace(c.FormValue("email")), string(hash), status, id)
 	} else {
-		_, err = s.DB.ExecContext(c.Context(), `UPDATE users SET role_id=$1, full_name=$2, login=$3, email=$4, status=$5 WHERE id=$6`, c.FormValue("role_id"), c.FormValue("full_name"), c.FormValue("login"), c.FormValue("email"), c.FormValue("status"), id)
+		_, err = s.DB.ExecContext(c.Context(), `UPDATE users SET role_id=$1, full_name=$2, login=$3, email=$4, status=$5 WHERE id=$6`, c.FormValue("role_id"), strings.TrimSpace(c.FormValue("full_name")), strings.TrimSpace(c.FormValue("login")), strings.TrimSpace(c.FormValue("email")), status, id)
 	}
 	if err != nil {
 		return err
@@ -1938,11 +2398,15 @@ ORDER BY a.id LIMIT $1 OFFSET $2`, limit, offset)
 
 func (s *Server) adminAccessCreate(c *fiber.Ctx) error {
 	u := s.mustUser(c)
+	level, levelErr := normalizeAccessLevel(c.FormValue("access_level"))
+	if levelErr != nil {
+		return s.forbidden(c, levelErr.Error())
+	}
 	_, err := s.DB.ExecContext(c.Context(), `
 INSERT INTO user_object_access (user_id, object_id, access_level, granted_by_user_id, expires_at)
 VALUES ($1,$2,$3,$4,$5)
 ON CONFLICT (user_id, object_id) DO UPDATE SET access_level=EXCLUDED.access_level, granted_by_user_id=EXCLUDED.granted_by_user_id, expires_at=EXCLUDED.expires_at, granted_at=now()`,
-		c.FormValue("user_id"), c.FormValue("object_id"), c.FormValue("access_level"), u.ID, nullIfEmpty(c.FormValue("expires_at")))
+		c.FormValue("user_id"), c.FormValue("object_id"), level, u.ID, nullIfEmpty(c.FormValue("expires_at")))
 	if err != nil {
 		return err
 	}
@@ -1982,7 +2446,7 @@ func (s *Server) adminSyncClientCreate(c *fiber.Ctx) error {
 		token = fmt.Sprintf("token-%d", time.Now().UnixNano())
 	}
 	objectID, _ := strconv.ParseInt(c.FormValue("object_id"), 10, 64)
-	if !s.isCabinetObject(c.Context(), objectID) {
+	if !s.isAvailableCabinetObject(c.Context(), objectID) {
 		return s.forbidden(c, "Локальный клиент для импорта ПЛК должен быть привязан к шкафу.")
 	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte(token), bcrypt.DefaultCost)
@@ -2070,7 +2534,7 @@ func (s *Server) apiSyncImport(c *fiber.Ctx) error {
 	if req.ObjectID > 0 && req.ObjectID != objectID {
 		return c.Status(403).JSON(fiber.Map{"error": "sync client is not allowed for requested object"})
 	}
-	if len(req.Controllers) > 0 && !s.isCabinetObject(c.Context(), objectID) {
+	if len(req.Controllers) > 0 && !s.isAvailableCabinetObject(c.Context(), objectID) {
 		return c.Status(400).JSON(fiber.Map{"error": "controllers can be imported only for object with type cabinet"})
 	}
 	var sessionID int64
@@ -2081,15 +2545,32 @@ func (s *Server) apiSyncImport(c *fiber.Ctx) error {
 	}
 	controllerIDs := map[string]int64{}
 	for _, ctrl := range req.Controllers {
-		if ctrl.Status == "" {
-			ctrl.Status = "active"
+		status, statusErr := normalizeControllerFormStatus(ctrl.Status)
+		if statusErr != nil {
+			return c.Status(400).JSON(fiber.Map{"error": statusErr.Error()})
 		}
+		ctrl.Status = status
 		var id int64
 		err := s.DB.QueryRowContext(c.Context(), `
+UPDATE controllers
+SET ip_address=$3,
+    mac_address=$4,
+    model=$5,
+    serial_number=$6,
+    firmware_version=$7,
+    status=$8,
+    updated_at=now()
+WHERE object_id=$1
+  AND name=$2
+  AND is_deleted=false
+  AND status<>'archived'
+RETURNING id`, objectID, ctrl.Name, nullIfEmpty(ctrl.IPAddress), nullIfEmpty(ctrl.MACAddress), ctrl.Model, ctrl.SerialNumber, ctrl.FirmwareVersion, ctrl.Status).Scan(&id)
+		if err == sql.ErrNoRows {
+			err = s.DB.QueryRowContext(c.Context(), `
 INSERT INTO controllers (object_id, name, ip_address, mac_address, model, serial_number, firmware_version, status, created_by_user_id)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-ON CONFLICT (object_id, name) DO UPDATE SET ip_address=EXCLUDED.ip_address, mac_address=EXCLUDED.mac_address, model=EXCLUDED.model, serial_number=EXCLUDED.serial_number, firmware_version=EXCLUDED.firmware_version, status=EXCLUDED.status, updated_at=now()
 RETURNING id`, objectID, ctrl.Name, nullIfEmpty(ctrl.IPAddress), nullIfEmpty(ctrl.MACAddress), ctrl.Model, ctrl.SerialNumber, ctrl.FirmwareVersion, ctrl.Status, nullUser(userID)).Scan(&id)
+		}
 		if err != nil {
 			return err
 		}

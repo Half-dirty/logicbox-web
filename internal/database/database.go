@@ -314,10 +314,31 @@ func ensureController(ctx context.Context, db *sql.DB, cabinetName, name, ip, ma
 	if err != nil {
 		return err
 	}
+	var id int64
+	err = db.QueryRowContext(ctx, `
+UPDATE controllers
+SET ip_address=$3,
+    mac_address=$4,
+    serial_number=$5,
+    firmware_version=$6,
+    inventory_number=$7,
+    status=$8,
+    description=$9,
+    updated_at=now()
+WHERE object_id=$1
+  AND name=$2
+  AND is_deleted=false
+  AND status<>'archived'
+RETURNING id`, objectID, name, ip, mac, serial, firmware, inventory, status, description).Scan(&id)
+	if err == nil {
+		return nil
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
 	_, err = db.ExecContext(ctx, `
 INSERT INTO controllers (object_id, name, ip_address, mac_address, model, serial_number, firmware_version, inventory_number, status, description, created_by_user_id)
-VALUES ($1,$2,$3,$4,'LogicBox 241',$5,$6,$7,$8,$9,$10)
-ON CONFLICT (object_id, name) DO UPDATE SET ip_address=EXCLUDED.ip_address, mac_address=EXCLUDED.mac_address, serial_number=EXCLUDED.serial_number, firmware_version=EXCLUDED.firmware_version, inventory_number=EXCLUDED.inventory_number, status=EXCLUDED.status, description=EXCLUDED.description, updated_at=now()`,
+VALUES ($1,$2,$3,$4,'LogicBox 241',$5,$6,$7,$8,$9,$10)`,
 		objectID, name, ip, mac, serial, firmware, inventory, status, description, userID)
 	return err
 }
@@ -356,10 +377,25 @@ func ensureSyncClient(ctx context.Context, db *sql.DB, cabinetName, name, descri
 	if err != nil {
 		return err
 	}
+	var id int64
+	err = db.QueryRowContext(ctx, `
+UPDATE sync_clients
+SET description=$3,
+    api_token_hash=$4,
+    responsible_user_id=$5,
+    status='active'
+WHERE object_id=$1
+  AND name=$2
+RETURNING id`, objectID, name, description, string(hash), userID).Scan(&id)
+	if err == nil {
+		return nil
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
 	_, err = db.ExecContext(ctx, `
 INSERT INTO sync_clients (object_id, name, description, api_token_hash, responsible_user_id, status)
-VALUES ($1,$2,$3,$4,$5,'active')
-ON CONFLICT (object_id, name) DO UPDATE SET description=EXCLUDED.description, responsible_user_id=EXCLUDED.responsible_user_id, status='active'`,
+VALUES ($1,$2,$3,$4,$5,'active')`,
 		objectID, name, description, string(hash), userID)
 	return err
 }
